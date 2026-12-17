@@ -17,7 +17,7 @@
  */
 const Conteo = (() => {
   const ESTADO = { PENDIENTE: 'PENDIENTE', OK: 'OK', DIFERENCIA: 'DIFERENCIA', SALTADO: 'SALTADO' };
-  const VERIF = { ESCANEADO: 'ESCANEADO', SIN_CODIGO: 'SIN_CODIGO', CORREGIDO: 'CORREGIDO' };
+  const VERIF = { ESCANEADO: 'ESCANEADO', SIN_CODIGO: 'SIN_CODIGO', CORREGIDO: 'CORREGIDO', MANUAL: 'MANUAL', SIN_CAMARA: 'SIN_CAMARA' };
   const MARCA = { N: 'N', N_ANULADO: 'N_ANULADO', D: 'D', SIN_EXISTENCIA: 'SIN_EXISTENCIA', OTRO_NOMBRE: 'OTRO_NOMBRE' };
   const CAUSAS = [MARCA.SIN_EXISTENCIA, MARCA.OTRO_NOMBRE, MARCA.D];
   const TOLERANCIA = 0.0001;
@@ -138,6 +138,34 @@ const Conteo = (() => {
     item.codigoNuevo = c;
     marcarCambio(inv, item, { tipo: 'CODIGO_CORREGIDO', anterior: item.codigo || '', nuevo: c });
     return true;
+  }
+
+  /**
+   * Sin cámara: el empleado teclea los últimos 4 dígitos del código del producto.
+   * @return {{ok:boolean, mensaje?:string}}
+   */
+  function verificarUltimos4(inv, item, texto) {
+    const tecleado = String(texto || '').replace(/\D/g, '');
+    const codigos = [item.codigo, item.codigoNuevo].map((c) => String(c || '').replace(/\D/g, '')).filter(Boolean);
+    if (codigos.length === 0) {
+      return { ok: false, mensaje: 'Este producto no tiene código registrado. Usa "Este producto no tiene código" o cuenta sin verificar.' };
+    }
+    const necesarios = Math.min(4, Math.min(...codigos.map((c) => c.length)));
+    if (tecleado.length < necesarios) return { ok: false, mensaje: 'Escribe los últimos 4 dígitos del código.' };
+    const final = tecleado.slice(-necesarios);
+    if (!codigos.some((c) => c.slice(-necesarios) === final)) {
+      return { ok: false, mensaje: 'No coinciden. Revisa que tengas en la mano "' + item.producto + '".' };
+    }
+    item.verificacion = VERIF.MANUAL;
+    marcarCambio(inv, item, null);
+    return { ok: true };
+  }
+
+  /** Sin cámara: se cuenta sin verificar el código (queda anotado en el reporte). */
+  function saltarVerificacion(inv, item) {
+    item.verificacion = VERIF.SIN_CAMARA;
+    item.codigoNuevo = '';
+    marcarCambio(inv, item, null);
   }
 
   /** Queda en el historial que se escaneó el código de otro producto. */
@@ -437,6 +465,7 @@ const Conteo = (() => {
     hayPendientes, paquete, confirmarEnviado,
     esAuditoria, verificado, compararCodigo, duenoDeCodigo, marcarVerificado, marcarSinCodigo, corregirCodigo,
     registrarCodigoDeOtro, reportarNoListado, agregarNoListado, anularNoListado, asignarCausa,
+    verificarUltimos4, saltarVerificacion,
     itemsNoEncontrados, itemsNoListados, listoParaCerrar
   };
 })();

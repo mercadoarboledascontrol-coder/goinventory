@@ -54,6 +54,9 @@ const AYUDA = {
             <li><b>Auditoría:</b> elige si es el código correcto de ese producto <b>[C]</b> o si es otro producto que no está en la lista <b>[N]</b>.</li>
           </ul>
         </li>
+        <li><b>Sin cámara:</b> teclea los últimos 4 dígitos del código, o toca <b>Contar sin verificar el código</b>.
+          Si la cámara deja de funcionar a medio conteo, toca <b>No puedo usar la cámara</b>.</li>
+        <li>Con poca luz, toca <b>🔦 Encender flash</b> en la ventana de la cámara (si tu teléfono lo permite).</li>
         <li>Ya verificado, cuenta y escribe cuántos hay. Toca <b>Guardar y siguiente</b>.</li>
         <li>Si no coincide con el sistema, te avisa la diferencia: <b>vuelve a contar</b> y guarda el nuevo número,
           o toca <b>Confirmar</b> si ya estás seguro.</li>

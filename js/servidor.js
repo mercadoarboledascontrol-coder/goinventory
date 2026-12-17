@@ -4,11 +4,21 @@
  *  - llamar(): manda una petición y devuelve la respuesta o un error con código.
  *  - sincronizar(): sube los conteos pendientes del inventario en curso.
  *    Nunca se ejecutan dos sincronizaciones al mismo tiempo.
+ *  - Modo mantenimiento: si el servidor contesta MANTENIMIENTO, avisa a la
+ *    app (enMantenimiento) hasta que una petición vuelva a funcionar.
  */
 const Servidor = (() => {
   /** Errores que significan que este inventario ya no se puede usar en el teléfono. */
   const ERRORES_FINALES = ['CADUCADO', 'CERRADO', 'NO_EXISTE', 'SESION_INVALIDA'];
   let sincronizando = null;
+  let mantenimiento = false;
+  let alCambiar = () => {};
+
+  function marcarMantenimiento(activo) {
+    if (mantenimiento === activo) return;
+    mantenimiento = activo;
+    alCambiar(activo);
+  }
 
   function error(codigo, mensaje) {
     const e = new Error(mensaje);
@@ -49,7 +59,11 @@ const Servidor = (() => {
     } catch (e) {
       throw error('SIN_RED', 'El servidor no respondió bien. Intenta de nuevo en un momento.');
     }
-    if (!json.ok) throw error(json.codigo || 'ERROR', json.mensaje || 'Error desconocido.');
+    if (!json.ok) {
+      if (json.codigo === 'MANTENIMIENTO') marcarMantenimiento(true);
+      throw error(json.codigo || 'ERROR', json.mensaje || 'Error desconocido.');
+    }
+    marcarMantenimiento(false);
     return json.datos;
   }
 
@@ -65,7 +79,7 @@ const Servidor = (() => {
     sincronizando = (async () => {
       const enviado = Conteo.paquete(inv);
       try {
-        await llamar('sincronizar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos });
+        await llamar('sincronizar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, sinCamara: !!inv.sinCamara });
         // Se vuelve a leer: pudo haber más conteos mientras se subía.
         const actual = Almacen.inventario();
         if (actual && actual.idSesion === inv.idSesion) {
@@ -82,5 +96,9 @@ const Servidor = (() => {
     return sincronizando;
   }
 
-  return { llamar, sincronizar, ERRORES_FINALES };
+  return {
+    llamar, sincronizar, ERRORES_FINALES,
+    enMantenimiento: () => mantenimiento,
+    alCambiarMantenimiento: (fn) => { alCambiar = fn; }
+  };
 })();

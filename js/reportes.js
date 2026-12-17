@@ -23,6 +23,7 @@ const Reportes = (() => {
   let erroresEnviados = 0;
   let ultimoError = { mensaje: '', ts: 0 };
   let capturando = false;
+  let ultimoFallo = null;   // {codigo, mensaje} del último envío que el servidor rechazó
 
   const idUnico = () =>
     (self.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -70,7 +71,7 @@ const Reportes = (() => {
     if (typeof html2canvas === 'undefined' || capturando) return '';
     capturando = true;
     try {
-      const escala = Math.min(1, 480 / Math.max(1, window.innerWidth));
+      const escala = Math.min(1, 360 / Math.max(1, window.innerWidth));
       const trabajo = html2canvas(document.body, {
         scale: escala,
         logging: false,
@@ -84,7 +85,7 @@ const Reportes = (() => {
       });
       const limite = new Promise((resolver) => setTimeout(() => resolver(null), 5000));
       const lienzo = await Promise.race([trabajo, limite]);
-      return lienzo ? lienzo.toDataURL('image/jpeg', 0.6) : '';
+      return lienzo ? lienzo.toDataURL('image/jpeg', 0.55) : '';
     } catch (e) {
       return '';
     } finally {
@@ -115,21 +116,45 @@ const Reportes = (() => {
     return enviarPendientes();
   }
 
-  /** Envía los reportes guardados. Nunca se ejecutan dos envíos al mismo tiempo. */
+  /** Cambia un reporte de la cola (por ejemplo, para marcar que ya se mandó el texto). */
+  function actualizarEnCola(id, cambios) {
+    guardarCola(leerCola().map((x) => (x.id === id ? Object.assign(x, cambios) : x)));
+  }
+
+  /**
+   * Envía los reportes guardados. Nunca se ejecutan dos envíos al mismo tiempo.
+   * Cada reporte va en dos pasos: primero el texto (pesa poco y es lo importante)
+   * y después la imagen. Si la imagen falla, el reporte ya quedó en el servidor.
+   */
   async function enviarPendientes() {
-    if (enviando || !navigator.onLine) return { enviados: 0, quedan: leerCola().length };
-    const codigo = Almacen.codigoSucursal();
-    if (!codigo) return { enviados: 0, quedan: leerCola().length };
-    enviando = true;
+    const resultado = () => ({ enviados, quedan: leerCola().length, error: ultimoFallo });
     let enviados = 0;
+    if (enviando || !navigator.onLine) return resultado();
+    const codigo = Almacen.codigoSucursal();
+    if (!codigo) return resultado();
+    enviando = true;
     try {
       for (;;) {
         const cola = leerCola();
         if (cola.length === 0) break;
         const r = cola[0];
         try {
-          await Servidor.llamar('reportar', Object.assign({ codigo }, r), 60);
+          if (!r.textoEnviado) {
+            const datos = Object.assign({ codigo }, r, { captura: undefined, conCaptura: !!r.captura });
+            await Servidor.llamar('reportar', datos, 60);
+            actualizarEnCola(r.id, { textoEnviado: true });
+          }
+          if (r.captura) {
+            try {
+              await Servidor.llamar('adjuntarCaptura', { codigo, id: r.id, captura: r.captura }, 90);
+            } catch (e) {
+              // Sin red: se reintenta después. Otro error: el reporte se queda sin imagen.
+              if (e.codigo === 'SIN_RED') throw e;
+            }
+          }
+          ultimoFallo = null;
         } catch (e) {
+          if (e.codigo !== 'SIN_RED') ultimoFallo = { codigo: e.codigo, mensaje: e.message };
           // Si el servidor lo rechaza por sus datos, reintentar no sirve: se descarta.
           if (!['CODIGO_INVALIDO', 'DATOS'].includes(e.codigo)) break;
         }
@@ -139,7 +164,7 @@ const Reportes = (() => {
     } finally {
       enviando = false;
     }
-    return { enviados, quedan: leerCola().length };
+    return resultado();
   }
 
   /** Reporte automático de un error inesperado (con imagen de la pantalla). */
@@ -147,6 +172,8 @@ const Reportes = (() => {
     const mensaje = String((error && (error.message || error.reason || error)) || 'Error desconocido').slice(0, 500);
     // Errores que no son de la app o que no sirven para nada.
     if (!mensaje || mensaje === 'Script error.' || mensaje.includes('ResizeObserver')) return;
+    // Aviso normal del navegador al cerrar la cámara mientras arrancaba: no es una falla.
+    if (mensaje.includes('play() request was interrupted')) return;
     if (mensaje === ultimoError.mensaje && Date.now() - ultimoError.ts < 30000) return;
     if (erroresEnviados >= MAX_ERRORES_POR_SESION) return;
     ultimoError = { mensaje, ts: Date.now() };
@@ -187,5 +214,9 @@ const Reportes = (() => {
     });
   }
 
-  return { configurar, capturar, agregar, enviarPendientes, reportarError, pendientes: () => leerCola().length };
+  return {
+    configurar, capturar, agregar, enviarPendientes, reportarError,
+    pendientes: () => leerCola().length,
+    ultimoFallo: () => ultimoFallo
+  };
 })();

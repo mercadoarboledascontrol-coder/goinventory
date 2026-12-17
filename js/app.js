@@ -124,16 +124,33 @@
 
   function actualizarConexion() {
     const enLinea = navigator.onLine;
+    const mant = enLinea && Servidor.enMantenimiento();
     const ind = $('indicadorConexion');
-    ind.textContent = enLinea ? 'En línea' : 'Sin conexión';
+    ind.textContent = !enLinea ? 'Sin conexión' : mant ? 'Mantenimiento' : 'En línea';
     ind.classList.toggle('sin-red', !enLinea);
+    ind.classList.toggle('mantenimiento', mant);
     if (ui.pantalla === 'pantallaCaja') actualizarBotonCerrar();
+    actualizarPendientesSync();
+  }
+
+  /** El servidor entró o salió del modo mantenimiento. */
+  function cambioMantenimiento(activo) {
+    actualizarConexion();
+    if (activo) {
+      aviso('La app está en mantenimiento por una actualización. Si estás contando, sigue: ' +
+        'lo que cuentes se guarda en tu teléfono y se sube solo al terminar.', 'aviso');
+    } else {
+      aviso('Terminó el mantenimiento. La app ya funciona normal.', 'exito', 5);
+      sincronizarAhora();
+      Reportes.enviarPendientes();
+    }
   }
 
   function actualizarPendientesSync() {
     if (!inv) return;
     const n = Object.keys(inv.pendientes).length;
-    $('textoPendientesSync').textContent = n === 0 ? '✓ Todo subido' : n + ' por subir';
+    $('textoPendientesSync').textContent = n === 0 ? '✓ Todo subido'
+      : n + ' por subir' + (Servidor.enMantenimiento() ? ' (al terminar el mantenimiento)' : '');
   }
 
   /** Guarda el inventario en el teléfono y programa la subida al servidor. */
@@ -250,7 +267,11 @@
     $('formInvitado').classList.toggle('oculto', modo !== 'INVITADO');
   }
 
-  async function entrar() {
+  /**
+   * @param {boolean} [camara]  respuesta a "¿Puedes usar la cámara?". Sin ella,
+   *   primero se revisan los datos y se hace la pregunta.
+   */
+  async function entrar(camara) {
     const datos = { codigo: Almacen.codigoSucursal(), idSesion: ui.elegido, modo: ui.modo };
     if (ui.modo === 'EMPLEADO') {
       datos.empleado = $('campoEmpleado').value;
@@ -263,10 +284,18 @@
       if (datos.telefono.replace(/\D/g, '').length < 10) return aviso('Escribe tu teléfono completo (10 dígitos).');
     }
 
+    if (camara !== true && camara !== false) {
+      abrirVentana('ventanaCamara');
+      return;
+    }
+    cerrarVentana('ventanaCamara');
+    datos.camara = camara;
+
     const restaurar = ocupado($('botonEntrar'), 'Descargando inventario…');
     try {
       const r = await Servidor.llamar('entrar', datos, 60);
       inv = Conteo.preparar(r.inventario);
+      inv.sinCamara = !camara;
       inv.pantalla = 'conteo';
       guardar();
       $('campoPin').value = '';
@@ -364,7 +393,9 @@
     const textosVer = {
       ESCANEADO: ['✓ Código verificado', 'ok'],
       SIN_CODIGO: 'Sin código de barras',
-      CORREGIDO: ['Código corregido [C]: ' + it.codigoNuevo, 'corregido']
+      CORREGIDO: ['Código corregido [C]: ' + it.codigoNuevo, 'corregido'],
+      MANUAL: ['✓ Últimos 4 dígitos verificados', 'manual'],
+      SIN_CAMARA: ['Sin verificar (sin cámara)', 'sincamara']
     };
     const v = it.nuevo ? null : textosVer[it.verificacion];
     ver.classList.toggle('oculto', !v);
@@ -380,6 +411,12 @@
         '. Si sí lo encuentras, escanéalo y cuéntalo.';
     }
     const listo = Conteo.verificado(it) && !anulado;
+    $('verifCamara').classList.toggle('oculto', !!inv.sinCamara);
+    $('verifManual').classList.toggle('oculto', !inv.sinCamara);
+    if (!listo) {
+      $('campoUltimos4').value = '';
+      errorVentana('errorUltimos4', '');
+    }
     $('bloqueVerificar').classList.toggle('oculto', listo || anulado);
     $('bloqueContar').classList.toggle('oculto', !listo);
     $('botonAnularN').classList.toggle('oculto', !it.nuevo || anulado);
@@ -405,6 +442,10 @@
     }
     $('botonAnterior').disabled = inv.indice === 0;
     $('botonSiguiente').disabled = inv.indice === inv.items.length - 1;
+    const anterior = inv.items[inv.indice - 1];
+    const siguiente = inv.items[inv.indice + 1];
+    $('nombreAnterior').textContent = anterior ? anterior.producto : '';
+    $('nombreSiguiente').textContent = siguiente ? siguiente.producto : '';
   }
 
   function irA(indice) {
@@ -540,14 +581,59 @@
     };
     $('tituloEscaner').textContent = titulos[ui.modoEscaner];
     $('campoCodigoManual').value = '';
-    $('textoEscaner').textContent = 'Apunta la cámara trasera al código de barras.';
+    $('botonFlash').classList.add('oculto');
+    $('botonFlash').textContent = '🔦 Encender flash';
+    const sinCamara = inv && inv.sinCamara;
+    $('visorCamara').classList.toggle('oculto', !!sinCamara);
+    $('textoEscaner').textContent = sinCamara
+      ? 'Este inventario se cuenta sin cámara: escribe el código completo.'
+      : 'Apunta la cámara trasera al código de barras.';
     abrirVentana('ventanaEscaner');
+    if (sinCamara) {
+      $('campoCodigoManual').focus();
+      return;
+    }
     Escaner.iniciar('visorCamara', (codigo) => {
       cerrarEscaner();
       codigoLeido(codigo);
     }, (mensaje) => {
       $('textoEscaner').textContent = mensaje;
+    }, (hayFlash) => {
+      $('botonFlash').classList.toggle('oculto', !hayFlash);
     });
+  }
+
+  async function cambiarFlash() {
+    const encendido = await Escaner.cambiarFlash();
+    $('botonFlash').textContent = encendido ? '🔦 Apagar flash' : '🔦 Encender flash';
+  }
+
+  /** Sin cámara: verificar tecleando los últimos 4 dígitos. */
+  function verificarUltimos4() {
+    const r = Conteo.verificarUltimos4(inv, itemActual(), $('campoUltimos4').value);
+    if (!r.ok) return errorVentana('errorUltimos4', r.mensaje);
+    guardar();
+    pintarConteo();
+    aviso('Código correcto ✓ Ya puedes contar.', 'exito', 3);
+    enfocarConteo();
+  }
+
+  /** Sin cámara: contar sin verificar el código. */
+  function saltarVerificacion() {
+    Conteo.saltarVerificacion(inv, itemActual());
+    guardar();
+    pintarConteo();
+    enfocarConteo();
+  }
+
+  /** A medio conteo: la cámara no funciona o no se puede usar. */
+  function dejarDeUsarCamara() {
+    if (!confirm('¿Seguir este inventario sin cámara? Verificarás tecleando los últimos 4 dígitos del código, ' +
+      'y en el reporte quedará que se contó sin cámara.')) return;
+    inv.sinCamara = true;
+    guardar();
+    pintarConteo();
+    sincronizarAhora();
   }
 
   function cerrarEscaner() {
@@ -811,10 +897,11 @@
     const faltanCausa = Conteo.itemsNoEncontrados(inv).filter((it) => !Conteo.CAUSAS.includes(it.marca)).length;
     let requisito = '';
     if (!navigator.onLine) requisito = 'Necesitas internet para cerrar el inventario.';
+    else if (Servidor.enMantenimiento()) requisito = 'La app está en mantenimiento. Podrás cerrar cuando termine.';
     else if (faltanCaja > 0) requisito = 'Falta revisar en caja ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
     else if (faltanCausa > 0) requisito = 'Falta indicar por qué no se encontraron ' + faltanCausa + (faltanCausa === 1 ? ' producto.' : ' productos.');
     $('textoRequisitoCierre').textContent = requisito;
-    $('botonCerrar').disabled = !navigator.onLine;
+    $('botonCerrar').disabled = !navigator.onLine || Servidor.enMantenimiento();
   }
 
   async function cerrarInventario() {
@@ -841,7 +928,7 @@
     const restaurar = ocupado($('botonCerrar'), 'Generando reporte…');
     const enviado = Conteo.paquete(inv);
     try {
-      const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos }, 120);
+      const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, sinCamara: !!inv.sinCamara }, 120);
       Almacen.borrarInventario();
       inv = null;
       $('textoResultadoCierre').innerHTML = 'El reporte <b>' + escapar(res.nombrePdf) + '</b> se guardó en Drive.<br><br>' + escapar(res.correo);
@@ -886,7 +973,9 @@
     $('vistaCaptura').classList.toggle('oculto', !ui.capturaReporte);
     if (ui.capturaReporte) $('vistaCaptura').src = ui.capturaReporte;
     const n = Reportes.pendientes();
-    $('textoReportesPendientes').textContent = n > 0 ? n + ' reporte(s) esperando internet para enviarse.' : '';
+    const fallo = Reportes.ultimoFallo();
+    $('textoReportesPendientes').textContent = (n > 0 ? n + ' reporte(s) esperando para enviarse.' : '') +
+      (fallo ? ' Último error del servidor: ' + fallo.mensaje : '');
     abrirVentana('ventanaReporte');
   }
 
@@ -904,7 +993,9 @@
       mensaje: mensaje,
       captura: $('casillaCaptura').checked ? ui.capturaReporte : ''
     });
-    aviso(r.quedan === 0 ? 'Reporte enviado. ¡Gracias!' : 'Reporte guardado. Se enviará solo cuando haya internet.', 'exito', 4);
+    if (r.quedan === 0) aviso('Reporte enviado. ¡Gracias!', 'exito', 4);
+    else if (r.error) aviso('No se pudo enviar el reporte: ' + r.error.mensaje + ' Se guardó en el teléfono y se reintentará solo.', 'error', 10);
+    else aviso('Reporte guardado. Se enviará solo cuando haya internet.', 'exito', 4);
   }
 
   /** Lo que acompaña a cada reporte para saber dónde estaba la persona. */
@@ -956,7 +1047,9 @@
       if (b) elegirInventario(b.dataset.id);
     };
     document.querySelectorAll('#bloqueQuien .selector-op').forEach((b) => { b.onclick = () => cambiarModo(b.dataset.modo); });
-    $('botonEntrar').onclick = entrar;
+    $('botonEntrar').onclick = () => entrar();
+    $('botonConCamara').onclick = () => entrar(true);
+    $('botonSinCamaraInicio').onclick = () => entrar(false);
 
     // Bloqueo
     $('botonDesbloquear').onclick = desbloquear;
@@ -1001,6 +1094,13 @@
     $('botonSinCodigo').onclick = () => {
       if (confirm('¿Confirmas que "' + itemActual().producto + '" no tiene código de barras?')) marcarSinCodigo();
     };
+    $('botonSinCodigo2').onclick = $('botonSinCodigo').onclick;
+    $('botonSinCamara').onclick = dejarDeUsarCamara;
+    $('botonVerificar4').onclick = verificarUltimos4;
+    $('campoUltimos4').onkeydown = (e) => { if (e.key === 'Enter') verificarUltimos4(); };
+    $('botonSaltarVerif').onclick = saltarVerificacion;
+    $('botonFlash').onclick = cambiarFlash;
+    $('botonNlCancelar').onclick = () => cerrarVentana('ventanaNoListado');
     $('botonOtroReescanear').onclick = () => { cerrarVentana('ventanaOtro'); abrirEscaner('VERIFICAR'); };
     $('botonNcCorregir').onclick = corregirCodigo;
     $('botonNcEsOtro').onclick = () => { cerrarVentana('ventanaNoCoincide'); abrirAgregarN(ui.codigoPendiente); };
@@ -1028,7 +1128,12 @@
     // Conexión
     window.addEventListener('online', () => { actualizarConexion(); sincronizarAhora(); Reportes.enviarPendientes(); });
     window.addEventListener('offline', actualizarConexion);
-    setInterval(() => { sincronizarAhora(); Reportes.enviarPendientes(); }, 30000);
+    setInterval(() => {
+      sincronizarAhora();
+      Reportes.enviarPendientes();
+      // En mantenimiento se pregunta cada 30 s si ya terminó (aunque no haya nada que subir).
+      if (navigator.onLine && Servidor.enMantenimiento()) Servidor.llamar('ping', {}, 20).catch(() => {});
+    }, 30000);
 
     // Al salir de la app se anota la hora; al volver se decide si pedir PIN.
     document.addEventListener('visibilitychange', () => {
@@ -1048,6 +1153,7 @@
    */
   function prepararGuardado(i) {
     i.modo = i.modo || 'DIARIO';
+    i.sinCamara = !!i.sinCamara;
     i.catalogo = i.catalogo || {};
     i.items.forEach((it) => {
       if (it.verificacion === undefined) it.verificacion = '';
@@ -1062,6 +1168,7 @@
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     Reportes.configurar(contextoReporte);
+    Servidor.alCambiarMantenimiento(cambioMantenimiento);
     enlazarEventos();
     actualizarConexion();
 

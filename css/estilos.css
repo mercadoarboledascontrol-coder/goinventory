@@ -187,3 +187,12 @@ textarea {
 .texto-error { color: var(--error); font-weight: 700; font-size: 14px; margin-bottom: 10px; }
 /* El escáner se abre encima de otras ventanas (por ejemplo, al agregar un [N]). */
 #ventanaEscaner { z-index: 60; }
+/* ---------- Versión 2.2 ---------- */
+.boton-nav { display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
+.nav-nombre { display: block; max-width: 100%; font-size: 12px; font-weight: 500; color: var(--tenue);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+.nav-nombre:empty { display: none; }
+.verificacion.manual { background: #e0f2fe; color: #075985; }
+.verificacion.sincamara { background: var(--aviso-fondo); color: var(--aviso); }
+.conexion.mantenimiento { background: #f59e0b; color: #1f2937; }
+.aviso-aviso { background: var(--aviso-fondo); color: #92400e; border: 1px solid #fde68a; }

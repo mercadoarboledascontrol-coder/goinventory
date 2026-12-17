@@ -4,10 +4,22 @@
  * Usa la librería html5-qrcode (incluida en lib/, funciona sin conexión).
  * En Chrome para Android aprovecha el detector nativo del teléfono, que es
  * más rápido; si no existe, decodifica con la propia librería.
+ *
+ * Solo lee códigos de barras de productos: los códigos QR se ignoran.
+ * Si el teléfono lo permite, ofrece encender el flash (linterna).
  */
 const Escaner = (() => {
   let lector = null;
   let esperandoLectura = false;
+  let linterna = null;
+  let linternaEncendida = false;
+
+  /** true si lo leído es un código QR (o algo que no parece código de producto). */
+  function esQR(texto, resultado) {
+    const formato = resultado && resultado.result && resultado.result.format && resultado.result.format.formatName;
+    if (formato && String(formato).toUpperCase().indexOf('QR') >= 0) return true;
+    return /:\/\/|\s/.test(texto) || texto.length > 40;
+  }
 
   /** Mensaje entendible según el error de la cámara. */
   function mensajeError(e) {
@@ -29,8 +41,9 @@ const Escaner = (() => {
    * @param {string} idVisor  id del div donde se muestra la cámara.
    * @param {(codigo:string)=>void} alLeer  se llama una sola vez con el código leído.
    * @param {(mensaje:string)=>void} alFallar
+   * @param {(hayFlash:boolean)=>void} [alEncender]  se llama cuando la cámara ya está encendida.
    */
-  async function iniciar(idVisor, alLeer, alFallar) {
+  async function iniciar(idVisor, alLeer, alFallar, alEncender) {
     await detener();
     if (typeof Html5Qrcode === 'undefined') {
       alFallar('No se pudo cargar el lector de códigos. Escribe el código a mano.');
@@ -39,7 +52,7 @@ const Escaner = (() => {
     const F = Html5QrcodeSupportedFormats;
     lector = new Html5Qrcode(idVisor, {
       verbose: false,
-      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE],
+      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
       experimentalFeatures: { useBarCodeDetectorIfSupported: true }
     });
     esperandoLectura = true;
@@ -54,14 +67,17 @@ const Escaner = (() => {
             height: Math.max(60, Math.floor(Math.min(alto, ancho) * 0.45))
           })
         },
-        (texto) => {
+        (texto, resultado) => {
           if (!esperandoLectura) return;
+          if (esQR(String(texto).trim(), resultado)) return;
           esperandoLectura = false;
           if (navigator.vibrate) navigator.vibrate(120);
           detener().then(() => alLeer(String(texto).trim()));
         },
         () => { /* Cuadro sin código: normal mientras se apunta. */ }
       );
+      linterna = buscarLinterna();
+      if (alEncender) alEncender(!!linterna);
     } catch (e) {
       esperandoLectura = false;
       lector = null;
@@ -69,9 +85,36 @@ const Escaner = (() => {
     }
   }
 
+  /** Control del flash de la cámara encendida, o null si el teléfono no lo permite. */
+  function buscarLinterna() {
+    try {
+      const t = lector.getRunningTrackCameraCapabilities().torchFeature();
+      return t && t.isSupported() ? t : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Enciende o apaga el flash.
+   * @return {Promise<boolean>} true si quedó encendido.
+   */
+  async function cambiarFlash() {
+    if (!linterna) return false;
+    try {
+      await linterna.apply(!linternaEncendida);
+      linternaEncendida = !linternaEncendida;
+    } catch (e) {
+      // Algunos teléfonos dicen tener flash pero no dejan usarlo.
+    }
+    return linternaEncendida;
+  }
+
   /** Apaga la cámara (siempre se puede llamar, aunque ya esté apagada). */
   async function detener() {
     esperandoLectura = false;
+    linterna = null;
+    linternaEncendida = false;
     if (!lector) return;
     const actual = lector;
     lector = null;
@@ -83,5 +126,5 @@ const Escaner = (() => {
     }
   }
 
-  return { iniciar, detener };
+  return { iniciar, detener, cambiarFlash };
 })();
