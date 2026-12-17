@@ -6,7 +6,7 @@
  * js/config.js). Así los teléfonos descargan los archivos nuevos la
  * próxima vez que abran la app con internet.
  */
-const VERSION = 'goinventory-2.0.0';
+const VERSION = 'goinventory-2.1.0';
 
 const ARCHIVOS = [
   './',
@@ -16,11 +16,13 @@ const ARCHIVOS = [
   'js/config.js',
   'js/almacen.js',
   'js/servidor.js',
+  'js/reportes.js',
   'js/conteo.js',
   'js/escaner.js',
   'js/ayuda.js',
   'js/app.js',
   'lib/html5-qrcode.min.js',
+  'lib/html2canvas.min.js',
   'iconos/icono-192.png',
   'iconos/icono-512.png'
 ];

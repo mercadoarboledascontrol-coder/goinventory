@@ -7,9 +7,19 @@
  *   2. lo marca como "pendiente de subir" (con un número de revisión),
  *   3. si corresponde, agrega un evento para el historial del PDF.
  * servidor.js sube los pendientes cuando hay conexión.
+ *
+ * Versión 2.1:
+ *  - Antes de contar un producto hay que verificar su código (escaneándolo)
+ *    o indicar que no tiene código.
+ *  - Inventarios de AUDITORÍA: código corregido [C], productos no listados [N]
+ *    y causa de los productos que no se encontraron (sin existencia, otro
+ *    nombre o descontinuado [D]).
  */
 const Conteo = (() => {
   const ESTADO = { PENDIENTE: 'PENDIENTE', OK: 'OK', DIFERENCIA: 'DIFERENCIA', SALTADO: 'SALTADO' };
+  const VERIF = { ESCANEADO: 'ESCANEADO', SIN_CODIGO: 'SIN_CODIGO', CORREGIDO: 'CORREGIDO' };
+  const MARCA = { N: 'N', N_ANULADO: 'N_ANULADO', D: 'D', SIN_EXISTENCIA: 'SIN_EXISTENCIA', OTRO_NOMBRE: 'OTRO_NOMBRE' };
+  const CAUSAS = [MARCA.SIN_EXISTENCIA, MARCA.OTRO_NOMBRE, MARCA.D];
   const TOLERANCIA = 0.0001;
 
   const redondear = (n) => Math.round(n * 1000) / 1000;
@@ -17,17 +27,36 @@ const Conteo = (() => {
   const idUnico = () =>
     (self.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
+  /** Código sin espacios ni ceros a la izquierda (el escáner a veces los agrega o los quita). */
+  const limpio = (c) => String(c || '').trim().replace(/^0+/, '');
+
   /** Prepara un inventario recién descargado para guardarlo en el teléfono. */
   function preparar(inventario) {
-    // Hora (según el reloj del teléfono) en que caduca: medianoche del servidor.
+    // Hora (según el reloj del teléfono) en que vence: medianoche, o 48 h si es auditoría.
     inventario.vence = Date.now() + inventario.venceEnMs;
-    inventario.items.forEach((it) => { it.rev = 0; });
+    inventario.modo = inventario.modo || 'DIARIO';
+    inventario.catalogo = inventario.catalogo || {};
+    inventario.items.forEach((it) => {
+      it.rev = 0;
+      it.verificacion = it.verificacion || '';
+      it.codigoNuevo = it.codigoNuevo || '';
+      it.marca = it.marca || '';
+      it.detalleMarca = it.detalleMarca || '';
+      it.nuevo = !!it.nuevo;
+    });
     inventario.pendientes = {};
     inventario.eventos = [];
-    const primero = inventario.items.findIndex((it) => it.estado === ESTADO.PENDIENTE);
+    const primero = inventario.items.findIndex((it) => !it.nuevo && it.estado === ESTADO.PENDIENTE);
     inventario.indice = primero >= 0 ? primero : 0;
     return inventario;
   }
+
+  const esAuditoria = (inv) => inv.modo === 'AUDITORIA';
+
+  /** true si el producto ya se puede contar (código verificado, sin código, o es un [N]). */
+  const verificado = (item) => !!item.verificacion || item.nuevo;
+
+  const anulado = (item) => item.marca === MARCA.N_ANULADO;
 
   /** Marca un producto como modificado y, si se indica, agrega un evento al historial. */
   function marcarCambio(inv, item, evento) {
@@ -59,12 +88,163 @@ const Conteo = (() => {
     }
   }
 
+  /* ------------------------------------------------------------------
+     Verificación de códigos
+     ------------------------------------------------------------------ */
+
+  /** Busca un código en los demás productos de este inventario y en el catálogo de la sucursal. */
+  function duenoDeCodigo(inv, codigo, excepto) {
+    const c = limpio(codigo);
+    if (!c) return null;
+    const otro = inv.items.find((x) => x !== excepto && !anulado(x) &&
+      (limpio(x.codigo) === c || (x.codigoNuevo && limpio(x.codigoNuevo) === c)));
+    if (otro) return { producto: otro.producto, departamento: inv.tipo, indice: inv.items.indexOf(otro) };
+    const cat = inv.catalogo && inv.catalogo[c];
+    return cat ? { producto: cat.p, departamento: cat.d, indice: -1 } : null;
+  }
+
+  /**
+   * Compara el código escaneado con el del producto.
+   * @return {{resultado:'COINCIDE'|'OTRO'|'NO_COINCIDE'|'VACIO', producto?:string, departamento?:string}}
+   */
+  function compararCodigo(inv, item, codigo) {
+    const c = limpio(codigo);
+    if (!c) return { resultado: 'VACIO' };
+    if (c === limpio(item.codigo) || (item.codigoNuevo && c === limpio(item.codigoNuevo))) return { resultado: 'COINCIDE' };
+    const dueno = duenoDeCodigo(inv, codigo, item);
+    if (dueno) return { resultado: 'OTRO', producto: dueno.producto, departamento: dueno.departamento };
+    return { resultado: 'NO_COINCIDE' };
+  }
+
+  /** El código escaneado coincide: el producto ya se puede contar. */
+  function marcarVerificado(inv, item) {
+    if (item.verificacion) return;
+    item.verificacion = VERIF.ESCANEADO;
+    marcarCambio(inv, item, null);
+  }
+
+  /** El producto no tiene código de barras: se puede contar igual. */
+  function marcarSinCodigo(inv, item) {
+    item.verificacion = VERIF.SIN_CODIGO;
+    item.codigoNuevo = '';
+    marcarCambio(inv, item, { tipo: 'SIN_CODIGO' });
+  }
+
+  /** Auditoría: el código registrado está mal y el escaneado es el correcto [C]. */
+  function corregirCodigo(inv, item, codigo) {
+    const c = String(codigo || '').trim();
+    if (!esAuditoria(inv) || !c) return false;
+    item.verificacion = VERIF.CORREGIDO;
+    item.codigoNuevo = c;
+    marcarCambio(inv, item, { tipo: 'CODIGO_CORREGIDO', anterior: item.codigo || '', nuevo: c });
+    return true;
+  }
+
+  /** Queda en el historial que se escaneó el código de otro producto. */
+  function registrarCodigoDeOtro(inv, item, codigo, otroProducto) {
+    marcarCambio(inv, item, { tipo: 'CODIGO_DE_OTRO', anterior: item.codigo || '', nuevo: String(codigo).trim(), detalle: otroProducto });
+  }
+
+  /**
+   * Inventario diario: un código que no es de este producto ni de ningún otro.
+   * Se reporta con el nombre que escribe el empleado; el producto sigue sin verificar.
+   */
+  function reportarNoListado(inv, item, codigo, nombre) {
+    const n = String(nombre || '').trim();
+    if (n.length < 3) return { ok: false, mensaje: 'Escribe el nombre del producto que tienes en la mano.' };
+    marcarCambio(inv, item, { tipo: 'NO_LISTADO', anterior: item.codigo || '', nuevo: String(codigo).trim(), detalle: n.slice(0, 150) });
+    return { ok: true };
+  }
+
+  /**
+   * Auditoría: agrega un producto que está en la tienda pero no en la lista [N].
+   * @return {{ok:boolean, mensaje?:string, indice?:number}}
+   */
+  function agregarNoListado(inv, datos) {
+    if (!esAuditoria(inv)) return { ok: false, mensaje: 'Solo se pueden agregar productos en la auditoría.' };
+    const producto = String(datos.producto || '').trim();
+    const codigo = String(datos.codigo || '').trim();
+    const cant = parseFloat(String(datos.cantidad).replace(',', '.'));
+    if (producto.length < 3) return { ok: false, mensaje: 'Escribe el nombre del producto.' };
+    if (String(datos.cantidad).trim() === '' || isNaN(cant) || cant < 0) return { ok: false, mensaje: 'Escribe cuántos hay (0 o más).' };
+    if (codigo) {
+      const dueno = duenoDeCodigo(inv, codigo, null);
+      if (dueno) return { ok: false, mensaje: 'Ese código ya es de "' + dueno.producto + '" (' + dueno.departamento + '). No es un producto no listado.' };
+    }
+    const c = redondear(cant);
+    const item = {
+      idFila: inv.idSesion + '-N' + idUnico().replace(/[^a-zA-Z0-9]/g, '').slice(0, 12),
+      producto: producto.slice(0, 150), codigo: codigo, existencia: 0,
+      conteoInicial: c, conteoFinal: c, sisFinal: null, veces: 0, nota: '', estado: ESTADO.OK,
+      verificacion: codigo ? VERIF.ESCANEADO : VERIF.SIN_CODIGO, codigoNuevo: '',
+      marca: MARCA.N, detalleMarca: '', nuevo: true, multiplicador: null, rev: 0,
+      orden: inv.items.length + 1
+    };
+    inv.items.push(item);
+    marcarCambio(inv, item, { tipo: 'PRODUCTO_NUEVO', nuevo: codigo });
+    return { ok: true, indice: inv.items.length - 1 };
+  }
+
+  /** Auditoría: quita un producto no listado que se agregó por error. */
+  function anularNoListado(inv, item) {
+    if (!item.nuevo || anulado(item)) return;
+    item.marca = MARCA.N_ANULADO;
+    marcarCambio(inv, item, { tipo: 'PRODUCTO_ANULADO' });
+  }
+
+  /**
+   * Auditoría: causa de un producto que no se encontró.
+   * @param {string} causa  SIN_EXISTENCIA | OTRO_NOMBRE | D  ('' para quitarla)
+   * @param {string} detalle  Con qué nombre está (obligatorio si la causa es OTRO_NOMBRE)
+   */
+  function asignarCausa(inv, item, causa, detalle) {
+    if (!esAuditoria(inv) || item.nuevo) return { ok: false, mensaje: 'No aplica a este producto.' };
+    if (item.estado !== ESTADO.PENDIENTE && item.estado !== ESTADO.SALTADO) return { ok: false, mensaje: 'Este producto ya se contó.' };
+    if (causa && !CAUSAS.includes(causa)) return { ok: false, mensaje: 'Causa no válida.' };
+    const d = String(detalle || '').trim();
+    if (causa === MARCA.OTRO_NOMBRE && !d) return { ok: false, mensaje: 'Indica con qué nombre está en la tienda.' };
+    const nuevoDetalle = causa === MARCA.OTRO_NOMBRE ? d.slice(0, 200) : '';
+    if (item.marca === causa && item.detalleMarca === nuevoDetalle) return { ok: true };
+    item.marca = causa || '';
+    item.detalleMarca = nuevoDetalle;
+    marcarCambio(inv, item, causa ? { tipo: 'NO_ENCONTRADO', nuevo: causa, detalle: nuevoDetalle } : null);
+    return { ok: true };
+  }
+
+  /* ------------------------------------------------------------------
+     Conteo
+     ------------------------------------------------------------------ */
+
+  /** Si un producto con causa de "no encontrado" se cuenta, la causa ya no aplica. */
+  function quitarCausaSiSeCuenta(item) {
+    if (CAUSAS.includes(item.marca)) {
+      item.marca = '';
+      item.detalleMarca = '';
+    }
+  }
+
   /**
    * Guarda un conteo (primer conteo a ciegas o reconteo).
-   * @return {{coincide:boolean, diferencia:number}}
+   * @return {{coincide:boolean, diferencia:number, bloqueado?:boolean}}
    */
   function guardarConteo(inv, item, cantidad) {
+    if (!verificado(item)) return { bloqueado: true, coincide: false, diferencia: 0 };
     const c = redondear(cantidad);
+    if (item.nuevo) {
+      // Producto no listado: no hay existencia del sistema con qué comparar.
+      const anterior = item.conteoFinal;
+      if (anterior !== null && !iguales(c, anterior)) {
+        item.veces += 1;
+        item.conteoFinal = c;
+        marcarCambio(inv, item, { tipo: 'RECONTEO', anterior, nuevo: c });
+      } else if (anterior === null) {
+        item.conteoInicial = c;
+        item.conteoFinal = c;
+        marcarCambio(inv, item, null);
+      }
+      return { coincide: true, diferencia: 0 };
+    }
+    quitarCausaSiSeCuenta(item);
     const coincide = iguales(c, item.existencia);
     let evento = null;
 
@@ -87,6 +267,8 @@ const Conteo = (() => {
 
   /** El empleado confirma que la cantidad que contó es la real, aunque no cuadre. */
   function confirmarDiferencia(inv, item, cantidad) {
+    if (!verificado(item) || item.nuevo) return false;
+    quitarCausaSiSeCuenta(item);
     const c = redondear(cantidad);
     if (item.conteoInicial === null) {
       item.conteoInicial = c;
@@ -97,11 +279,12 @@ const Conteo = (() => {
     item.estado = iguales(c, item.existencia) ? ESTADO.OK : ESTADO.DIFERENCIA;
     limpiarCajaSiCuadra(item);
     marcarCambio(inv, item, { tipo: 'CONFIRMA_DIFERENCIA', anterior: item.existencia, nuevo: c });
+    return true;
   }
 
   /** Deja un producto para después. Solo aplica a los que no se han contado. */
   function saltar(inv, item) {
-    if (item.estado !== ESTADO.PENDIENTE) return;
+    if (item.estado !== ESTADO.PENDIENTE || item.nuevo) return;
     item.estado = ESTADO.SALTADO;
     marcarCambio(inv, item, null);
   }
@@ -133,10 +316,16 @@ const Conteo = (() => {
     return { ok: true, calculo: calcular(item) };
   }
 
+  /** Productos del catálogo (sin los no listados [N] que se agregaron). */
+  const delCatalogo = (inv) => inv.items.filter((it) => !it.nuevo);
+
   /** Números para la barra de progreso. */
   function resumen(inv) {
-    const r = { total: inv.items.length, contados: 0, diferencias: 0, faltan: 0 };
-    inv.items.forEach((it) => {
+    const lista = delCatalogo(inv);
+    const r = { total: lista.length, contados: 0, diferencias: 0, faltan: 0, conCausa: 0,
+      noListados: inv.items.filter((it) => it.nuevo && !anulado(it)).length };
+    lista.forEach((it) => {
+      if (CAUSAS.includes(it.marca) && (it.estado === ESTADO.PENDIENTE || it.estado === ESTADO.SALTADO)) r.conCausa++;
       if (it.estado === ESTADO.OK || it.estado === ESTADO.DIFERENCIA) r.contados++;
       else r.faltan++;
       if (it.estado === ESTADO.DIFERENCIA) r.diferencias++;
@@ -149,18 +338,19 @@ const Conteo = (() => {
     const n = inv.items.length;
     for (let paso = 1; paso <= n; paso++) {
       const i = (desde + paso) % n;
-      const est = inv.items[i].estado;
-      if (est === ESTADO.PENDIENTE || est === ESTADO.SALTADO) return i;
+      const it = inv.items[i];
+      if (it.nuevo || CAUSAS.includes(it.marca)) continue;
+      if (it.estado === ESTADO.PENDIENTE || it.estado === ESTADO.SALTADO) return i;
     }
     return -1;
   }
 
-  /** Busca un producto por código. Ignora ceros a la izquierda (el escáner a veces los agrega). */
+  /** Busca un producto por código (también el corregido). Ignora ceros a la izquierda. */
   function buscarPorCodigo(inv, codigo) {
-    const limpio = (c) => String(c || '').trim().replace(/^0+/, '');
     const buscado = limpio(codigo);
     if (!buscado) return -1;
-    return inv.items.findIndex((it) => limpio(it.codigo) === buscado);
+    return inv.items.findIndex((it) => !anulado(it) &&
+      (limpio(it.codigo) === buscado || (it.codigoNuevo && limpio(it.codigoNuevo) === buscado)));
   }
 
   /** Filtra productos por texto y por estado para la ventana "Buscar". */
@@ -169,15 +359,33 @@ const Conteo = (() => {
     return inv.items
       .map((it, i) => ({ it, i }))
       .filter(({ it }) => {
-        if (filtro === 'FALTAN' && it.estado !== ESTADO.PENDIENTE && it.estado !== ESTADO.SALTADO) return false;
+        if (anulado(it)) return false;
+        if (filtro === 'FALTAN' && (it.nuevo || (it.estado !== ESTADO.PENDIENTE && it.estado !== ESTADO.SALTADO))) return false;
         if (filtro === 'DIFERENCIA' && it.estado !== ESTADO.DIFERENCIA) return false;
-        return !q || it.producto.toLowerCase().includes(q) || String(it.codigo).toLowerCase().includes(q);
+        return !q || it.producto.toLowerCase().includes(q) || String(it.codigo).toLowerCase().includes(q) ||
+          String(it.codigoNuevo || '').toLowerCase().includes(q);
       });
   }
 
   /** Productos que deben revisarse en caja: los que quedaron con diferencia. */
   function itemsCaja(inv) {
-    return inv.items.filter((it) => it.estado === ESTADO.DIFERENCIA);
+    return inv.items.filter((it) => !it.nuevo && it.estado === ESTADO.DIFERENCIA);
+  }
+
+  /** Auditoría: productos del catálogo que no se contaron (necesitan una causa para cerrar). */
+  function itemsNoEncontrados(inv) {
+    if (!esAuditoria(inv)) return [];
+    return delCatalogo(inv).filter((it) => it.estado === ESTADO.PENDIENTE || it.estado === ESTADO.SALTADO);
+  }
+
+  /** Auditoría: productos no listados [N] vigentes (para elegir "está con otro nombre"). */
+  function itemsNoListados(inv) {
+    return inv.items.filter((it) => it.nuevo && !anulado(it));
+  }
+
+  /** true si se puede cerrar: caja completa y, en auditoría, todos los no encontrados con causa. */
+  function listoParaCerrar(inv) {
+    return cajaCompleta(inv) && itemsNoEncontrados(inv).every((it) => CAUSAS.includes(it.marca));
   }
 
   /** true si todos los productos con diferencia ya tienen su revisión en caja. */
@@ -198,10 +406,14 @@ const Conteo = (() => {
     return {
       lineas: Object.keys(inv.pendientes).filter((id) => porId[id]).map((id) => {
         const it = porId[id];
-        return {
+        const l = {
           idFila: it.idFila, conteoInicial: it.conteoInicial, conteoFinal: it.conteoFinal,
-          sisFinal: it.sisFinal, veces: it.veces, nota: it.nota, estado: it.estado, hora: it.hora, rev: it.rev
+          sisFinal: it.sisFinal, veces: it.veces, nota: it.nota, estado: it.estado, hora: it.hora, rev: it.rev,
+          verificacion: it.verificacion || '', codigoNuevo: it.codigoNuevo || '',
+          marca: it.marca || '', detalleMarca: it.detalleMarca || ''
         };
+        if (it.nuevo) l.nuevo = { producto: it.producto, codigo: it.codigo };
+        return l;
       }),
       eventos: inv.eventos.slice()
     };
@@ -220,8 +432,11 @@ const Conteo = (() => {
   }
 
   return {
-    ESTADO, redondear, preparar, calcular, guardarConteo, confirmarDiferencia, saltar, guardarCaja,
+    ESTADO, VERIF, MARCA, CAUSAS, redondear, preparar, calcular, guardarConteo, confirmarDiferencia, saltar, guardarCaja,
     resumen, siguientePorContar, buscarPorCodigo, filtrar, itemsCaja, cajaCompleta,
-    hayPendientes, paquete, confirmarEnviado
+    hayPendientes, paquete, confirmarEnviado,
+    esAuditoria, verificado, compararCodigo, duenoDeCodigo, marcarVerificado, marcarSinCodigo, corregirCodigo,
+    registrarCodigoDeOtro, reportarNoListado, agregarNoListado, anularNoListado, asignarCausa,
+    itemsNoEncontrados, itemsNoListados, listoParaCerrar
   };
 })();

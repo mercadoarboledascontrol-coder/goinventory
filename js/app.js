@@ -4,6 +4,8 @@
  * el guardado local (almacen.js) y el servidor (servidor.js).
  *
  * Flujo: Sucursal → Inventarios → Conteo → Caja → Listo
+ * En el conteo, cada producto se verifica primero (escaneando su código o
+ * marcándolo "sin código") y después se cuenta.
  * Al abrir la app:
  *   - si hay un inventario en curso en el teléfono, se retoma
  *     (pidiendo PIN si pasaron más de 10 minutos);
@@ -22,7 +24,12 @@
     sucursal: null,         // respuesta de "conectar"
     elegido: null,          // idSesion elegido en la lista
     modo: 'EMPLEADO',       // EMPLEADO | INVITADO
-    filtroBuscar: 'FALTAN'
+    filtroBuscar: 'FALTAN',
+    modoEscaner: 'IR',      // IR (ir a un producto) | VERIFICAR (el producto en pantalla) | N (código de un [N])
+    codigoPendiente: '',    // último código escaneado que necesita una decisión
+    tipoReporte: 'PROBLEMA',
+    capturaReporte: '',
+    causaTemporal: {}       // idFila → OTRO_NOMBRE mientras se escribe con qué nombre está
   };
 
   /** Inventario en curso (copia en memoria de lo guardado en el teléfono). */
@@ -75,8 +82,31 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  /** true si ya pasó la medianoche del día en que se cargó el inventario. */
+  /** true si ya pasó la hora de vencimiento (medianoche, o 48 h en auditoría). */
   const caducado = (i) => Date.now() >= i.vence;
+  const esAud = () => inv && Conteo.esAuditoria(inv);
+
+  function textoCaducado(i) {
+    return Conteo.esAuditoria(i)
+      ? 'La auditoría de ' + i.tipo + ' venció. Los jefes recibirán el reporte incompleto.'
+      : 'El inventario de ' + i.tipo + ' caducó a la medianoche. Los jefes recibirán el reporte incompleto.';
+  }
+
+  /** Muestra un error dentro de una ventana (el aviso general queda tapado por la ventana). */
+  function errorVentana(id, mensaje) {
+    const el = $(id);
+    el.textContent = mensaje || '';
+    el.classList.toggle('oculto', !mensaje);
+  }
+
+  const abrirVentana = (id) => $(id).classList.remove('oculto');
+  const cerrarVentana = (id) => $(id).classList.add('oculto');
+
+  const TEXTO_CAUSA = {
+    SIN_EXISTENCIA: 'No hay existencia ahora',
+    OTRO_NOMBRE: 'Está con otro nombre',
+    D: 'Descontinuado [D]'
+  };
 
   function leerNumero(valor) {
     const n = parseFloat(String(valor).replace(',', '.'));
@@ -122,7 +152,7 @@
   async function sincronizarAhora() {
     if (!inv) return;
     if (caducado(inv)) {
-      inventarioTerminado('El inventario de ' + inv.tipo + ' caducó a la medianoche. Los jefes recibirán el reporte incompleto.');
+      inventarioTerminado(textoCaducado(inv));
       return;
     }
     const r = await Servidor.sincronizar();
@@ -149,6 +179,7 @@
       Almacen.guardarCodigoSucursal(codigo);
       ui.elegido = null;
       mostrarInventarios();
+      Reportes.enviarPendientes();
     } catch (e) {
       if (e.codigo === 'CODIGO_INVALIDO') {
         Almacen.olvidarSucursal();
@@ -189,6 +220,8 @@
         '<button class="item-inventario' + (i.empleado ? ' bloqueado' : '') +
         (i.idSesion === ui.elegido ? ' elegido' : '') + '" data-id="' + escapar(i.idSesion) + '">' +
         '<strong>' + escapar(i.tipo) + '</strong>' +
+        (i.modo === 'AUDITORIA'
+          ? '<span class="etiqueta etiqueta-auditoria">AUDITORÍA · vence ' + escapar(i.vence) + '</span><br>' : '') +
         i.totalProductos + ' productos · cargado ' + escapar(i.cargado) + '<br>' +
         (i.empleado
           ? '<span class="etiqueta etiqueta-saltado">Lo cuenta: ' + escapar(i.empleado) + '</span>'
@@ -297,7 +330,8 @@
 
   function mostrarConteo() {
     inv.pantalla = 'conteo';
-    barraSuperior(inv.tipo + ' · ' + inv.sucursal, inv.empleado);
+    barraSuperior(inv.tipo + ' · ' + inv.sucursal, (esAud() ? 'AUDITORÍA · ' : '') + inv.empleado);
+    $('botonAgregarN').classList.toggle('oculto', !esAud());
     mostrar('pantallaConteo');
     pintarConteo();
   }
@@ -305,9 +339,10 @@
   function pintarConteo() {
     const it = itemActual();
     const r = Conteo.resumen(inv);
-    $('textoProgreso').textContent = r.contados + ' de ' + r.total + ' contados';
-    $('barraProgreso').style.width = (r.total ? (r.contados / r.total) * 100 : 0) + '%';
-    $('textoPosicion').textContent = 'Producto ' + (inv.indice + 1) + ' de ' + r.total;
+    $('textoProgreso').textContent = r.contados + ' de ' + r.total + ' contados' +
+      (r.conCausa ? ' · ' + r.conCausa + ' no encontrados' : '') + (r.noListados ? ' · ' + r.noListados + ' [N]' : '');
+    $('barraProgreso').style.width = (r.total ? ((r.contados + r.conCausa) / r.total) * 100 : 0) + '%';
+    $('textoPosicion').textContent = 'Producto ' + (inv.indice + 1) + ' de ' + inv.items.length;
     actualizarPendientesSync();
 
     const etiquetas = {
@@ -316,11 +351,38 @@
       DIFERENCIA: ['DIFERENCIA', 'etiqueta-diferencia'],
       SALTADO: ['SALTADO', 'etiqueta-saltado']
     };
-    const [textoEtiqueta, claseEtiqueta] = etiquetas[it.estado];
+    const anulado = it.marca === Conteo.MARCA.N_ANULADO;
+    let [textoEtiqueta, claseEtiqueta] = etiquetas[it.estado];
+    if (it.nuevo) [textoEtiqueta, claseEtiqueta] = anulado ? ['QUITADO', 'etiqueta-saltado'] : ['NO LISTADO [N]', 'etiqueta-auditoria'];
     $('etiquetaEstado').textContent = textoEtiqueta + (it.veces > 0 ? ' · recontado ' + it.veces + 'x' : '');
     $('etiquetaEstado').className = 'etiqueta ' + claseEtiqueta;
     $('textoProducto').textContent = it.producto;
-    $('textoCodigo').textContent = it.codigo ? 'Código: ' + it.codigo : 'Sin código';
+    $('textoCodigo').textContent = it.codigo ? 'Código: ' + it.codigo : 'Sin código registrado';
+
+    // Verificación del código
+    const ver = $('textoVerificacion');
+    const textosVer = {
+      ESCANEADO: ['✓ Código verificado', 'ok'],
+      SIN_CODIGO: 'Sin código de barras',
+      CORREGIDO: ['Código corregido [C]: ' + it.codigoNuevo, 'corregido']
+    };
+    const v = it.nuevo ? null : textosVer[it.verificacion];
+    ver.classList.toggle('oculto', !v);
+    if (v) {
+      const [t, c] = Array.isArray(v) ? v : [v, 'sin'];
+      ver.textContent = t;
+      ver.className = 'verificacion ' + c;
+    }
+    const conCausa = Conteo.CAUSAS.includes(it.marca) && (it.estado === Conteo.ESTADO.PENDIENTE || it.estado === Conteo.ESTADO.SALTADO);
+    $('textoCausa').classList.toggle('oculto', !conCausa);
+    if (conCausa) {
+      $('textoCausa').textContent = 'No encontrado: ' + TEXTO_CAUSA[it.marca] + (it.detalleMarca ? ' (' + it.detalleMarca + ')' : '') +
+        '. Si sí lo encuentras, escanéalo y cuéntalo.';
+    }
+    const listo = Conteo.verificado(it) && !anulado;
+    $('bloqueVerificar').classList.toggle('oculto', listo || anulado);
+    $('bloqueContar').classList.toggle('oculto', !listo);
+    $('botonAnularN').classList.toggle('oculto', !it.nuevo || anulado);
 
     $('bloqueEmpaque').classList.toggle('oculto', !it.multiplicador);
     $('campoEmpaques').value = '';
@@ -336,7 +398,7 @@
     $('alertaDiferencia').classList.toggle('oculto', !conDif);
     $('botonConfirmar').classList.toggle('oculto', !conDif);
     $('botonGuardar').textContent = conDif ? 'Guardar reconteo' : 'Guardar y siguiente';
-    $('botonSaltar').classList.toggle('oculto', it.estado !== Conteo.ESTADO.PENDIENTE);
+    $('botonSaltar').classList.toggle('oculto', it.estado !== Conteo.ESTADO.PENDIENTE || it.nuevo);
     if (conDif) {
       $('textoEsperado').textContent = num(it.existencia);
       $('textoDiferencia').textContent = conSigno(it.conteoFinal - it.existencia);
@@ -361,7 +423,12 @@
       return;
     }
     irA(i);
-    $('campoConteo').focus();
+    enfocarConteo();
+  }
+
+  /** Pone el cursor en la cantidad solo si el producto ya está verificado. */
+  function enfocarConteo() {
+    if (inv && Conteo.verificado(itemActual())) $('campoConteo').focus();
   }
 
   function cantidadEscrita() {
@@ -374,8 +441,12 @@
     const n = cantidadEscrita();
     if (n === null) return;
     const res = Conteo.guardarConteo(inv, itemActual(), n);
+    if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
     guardar();
-    if (res.coincide) {
+    if (itemActual().nuevo) {
+      aviso('Cantidad guardada.', 'exito', 2);
+      pintarConteo();
+    } else if (res.coincide) {
       avanzar();
     } else {
       if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
@@ -387,7 +458,7 @@
   function confirmarDiferencia() {
     const n = cantidadEscrita();
     if (n === null) return;
-    Conteo.confirmarDiferencia(inv, itemActual(), n);
+    if (!Conteo.confirmarDiferencia(inv, itemActual(), n)) return;
     guardar();
     avanzar();
   }
@@ -408,7 +479,11 @@
 
   function irACaja() {
     const r = Conteo.resumen(inv);
-    if (r.faltan > 0 && !confirm('Te faltan ' + r.faltan + ' productos sin contar. ¿Ir a la revisión en caja de todos modos? Podrás regresar.')) return;
+    const sinCausa = r.faltan - r.conCausa;
+    const pregunta = esAud()
+      ? 'Te faltan ' + sinCausa + ' productos sin contar. En la siguiente pantalla tendrás que indicar por qué no se encontraron. ¿Continuar? Podrás regresar.'
+      : 'Te faltan ' + r.faltan + ' productos sin contar. ¿Ir a la revisión en caja de todos modos? Podrás regresar.';
+    if ((esAud() ? sinCausa : r.faltan) > 0 && !confirm(pregunta)) return;
     mostrarCaja();
   }
 
@@ -453,16 +528,23 @@
   }
 
   /* ======================================================================
-     Ventana Escáner
+     Ventana Escáner (ir a un producto, verificar el de la pantalla o leer el código de un [N])
      ====================================================================== */
 
-  function abrirEscaner() {
+  function abrirEscaner(modo) {
+    ui.modoEscaner = modo || 'IR';
+    const titulos = {
+      IR: 'Ir a un producto',
+      VERIFICAR: 'Verificar: ' + (inv ? itemActual().producto : ''),
+      N: 'Código del producto no listado'
+    };
+    $('tituloEscaner').textContent = titulos[ui.modoEscaner];
     $('campoCodigoManual').value = '';
     $('textoEscaner').textContent = 'Apunta la cámara trasera al código de barras.';
-    $('ventanaEscaner').classList.remove('oculto');
+    abrirVentana('ventanaEscaner');
     Escaner.iniciar('visorCamara', (codigo) => {
       cerrarEscaner();
-      irACodigo(codigo);
+      codigoLeido(codigo);
     }, (mensaje) => {
       $('textoEscaner').textContent = mensaje;
     });
@@ -470,17 +552,124 @@
 
   function cerrarEscaner() {
     Escaner.detener();
-    $('ventanaEscaner').classList.add('oculto');
+    cerrarVentana('ventanaEscaner');
   }
 
+  function codigoLeido(codigo) {
+    if (ui.modoEscaner === 'VERIFICAR') verificarCodigo(codigo);
+    else if (ui.modoEscaner === 'N') $('campoNCodigo').value = codigo;
+    else irACodigo(codigo);
+  }
+
+  /** "Ir a producto": salta al producto del código. Escanearlo ya cuenta como verificado. */
   function irACodigo(codigo) {
     const i = Conteo.buscarPorCodigo(inv, codigo);
-    if (i < 0) {
-      aviso('El código ' + codigo + ' no está en este inventario.');
+    if (i >= 0) {
+      Conteo.marcarVerificado(inv, inv.items[i]);
+      irA(i);
+      enfocarConteo();
       return;
     }
-    irA(i);
-    $('campoConteo').focus();
+    const dueno = Conteo.duenoDeCodigo(inv, codigo, null);
+    if (dueno) return aviso('El código ' + codigo + ' es de "' + dueno.producto + '" (' + dueno.departamento + '), no de este inventario.');
+    if (esAud()) {
+      abrirAgregarN(codigo);
+      return;
+    }
+    aviso('El código ' + codigo + ' no está en este inventario.');
+  }
+
+  /** Compara el código escaneado con el producto de la pantalla. */
+  function verificarCodigo(codigo) {
+    const it = itemActual();
+    const res = Conteo.compararCodigo(inv, it, codigo);
+    ui.codigoPendiente = String(codigo).trim();
+    if (res.resultado === 'COINCIDE') {
+      Conteo.marcarVerificado(inv, it);
+      guardar();
+      pintarConteo();
+      aviso('Código correcto ✓ Ya puedes contar.', 'exito', 3);
+      enfocarConteo();
+    } else if (res.resultado === 'OTRO') {
+      Conteo.registrarCodigoDeOtro(inv, it, codigo, res.producto);
+      guardar();
+      $('otroCodigo').textContent = ui.codigoPendiente;
+      $('otroProducto').textContent = res.producto;
+      $('otroDepartamento').textContent = 'Departamento: ' + res.departamento;
+      $('otroEsperado').textContent = it.producto;
+      abrirVentana('ventanaOtro');
+    } else if (res.resultado === 'NO_COINCIDE') {
+      if (esAud()) {
+        $('ncEscaneado').textContent = ui.codigoPendiente;
+        $('ncProducto').textContent = it.producto;
+        $('ncRegistrado').textContent = it.codigo || 'ningún código';
+        abrirVentana('ventanaNoCoincide');
+      } else {
+        $('nlCodigo').textContent = ui.codigoPendiente;
+        $('nlProducto').textContent = it.producto;
+        $('nlProducto2').textContent = it.producto;
+        $('campoNlNombre').value = '';
+        errorVentana('nlError', '');
+        $('nlPaso1').classList.remove('oculto');
+        $('nlPaso2').classList.add('oculto');
+        abrirVentana('ventanaNoListado');
+        $('campoNlNombre').focus();
+      }
+    }
+  }
+
+  function marcarSinCodigo() {
+    Conteo.marcarSinCodigo(inv, itemActual());
+    guardar();
+    pintarConteo();
+    enfocarConteo();
+  }
+
+  /* ---- Diario: reportar producto no listado ---- */
+  function enviarNoListado() {
+    const r = Conteo.reportarNoListado(inv, itemActual(), ui.codigoPendiente, $('campoNlNombre').value);
+    if (!r.ok) return errorVentana('nlError', r.mensaje);
+    guardar();
+    $('nlPaso1').classList.add('oculto');
+    $('nlPaso2').classList.remove('oculto');
+  }
+
+  /* ---- Auditoría: código que no coincide ---- */
+  function corregirCodigo() {
+    Conteo.corregirCodigo(inv, itemActual(), ui.codigoPendiente);
+    guardar();
+    cerrarVentana('ventanaNoCoincide');
+    pintarConteo();
+    aviso('Código corregido [C]. Ya puedes contar.', 'exito', 3);
+    enfocarConteo();
+  }
+
+  /* ---- Auditoría: producto no listado [N] ---- */
+  function abrirAgregarN(codigo) {
+    $('campoNNombre').value = '';
+    $('campoNCodigo').value = codigo || '';
+    $('campoNCantidad').value = '';
+    errorVentana('nError', '');
+    abrirVentana('ventanaAgregarN');
+    $('campoNNombre').focus();
+  }
+
+  function guardarNoListado() {
+    const r = Conteo.agregarNoListado(inv, {
+      producto: $('campoNNombre').value, codigo: $('campoNCodigo').value, cantidad: $('campoNCantidad').value
+    });
+    if (!r.ok) return errorVentana('nError', r.mensaje);
+    guardar();
+    cerrarVentana('ventanaAgregarN');
+    pintarConteo();
+    aviso('Producto no listado agregado [N]. Lo encuentras en Buscar → Todos.', 'exito', 4);
+  }
+
+  function anularNoListado() {
+    if (!confirm('¿Quitar "' + itemActual().producto + '"? Úsalo solo si lo agregaste por error.')) return;
+    Conteo.anularNoListado(inv, itemActual());
+    guardar();
+    pintarConteo();
   }
 
   /* ======================================================================
@@ -494,6 +683,74 @@
     $('textoHoraCarga').textContent = inv.horaCarga;
     mostrar('pantallaCaja');
     pintarCaja();
+    pintarNoEncontrados();
+  }
+
+  /* ---- Auditoría: causa de los productos no encontrados ---- */
+  function pintarNoEncontrados() {
+    const items = Conteo.itemsNoEncontrados(inv);
+    $('bloqueNoEncontrados').classList.toggle('oculto', items.length === 0);
+    const nuevos = Conteo.itemsNoListados(inv);
+    $('listaNoEncontrados').innerHTML = items.map((it) => {
+      const id = escapar(it.idFila);
+      const causa = ui.causaTemporal[it.idFila] || it.marca;
+      const opcion = (valor) => '<label class="opcion-causa"><input type="radio" name="causa-' + id + '" data-ne="causa" data-id="' + id +
+        '" value="' + valor + '"' + (causa === valor ? ' checked' : '') + '> ' + TEXTO_CAUSA[valor] + '</label>';
+      let otro = '';
+      if (causa === 'OTRO_NOMBRE') {
+        const elegido = it.detalleMarca;
+        const esDeLista = nuevos.some((n) => n.producto === elegido);
+        otro = '<label>¿Con qué nombre está?</label>' +
+          (nuevos.length
+            ? '<select data-ne="otro" data-id="' + id + '"><option value="">Elige…</option>' +
+              nuevos.map((n) => '<option' + (n.producto === elegido ? ' selected' : '') + '>' + escapar(n.producto) + '</option>').join('') +
+              '<option value="__texto"' + (elegido && !esDeLista ? ' selected' : '') + '>Otro (escribir)</option></select>'
+            : '') +
+          '<input type="text" maxlength="200" data-ne="texto" data-id="' + id + '" placeholder="Nombre con el que está"' +
+          (nuevos.length && (esDeLista || !elegido) ? ' class="oculto"' : '') +
+          ' value="' + (esDeLista ? '' : escapar(elegido)) + '">';
+      }
+      return '<div class="item-noenc' + (Conteo.CAUSAS.includes(it.marca) ? ' listo' : '') + '" id="ne-' + id + '">' +
+        '<strong>' + escapar(it.producto) + '</strong>' +
+        '<div class="tenue chico">Código: ' + escapar(it.codigo || '—') + ' · El sistema decía: <b>' + num(it.existencia) + '</b></div>' +
+        '<div class="opciones-causa">' + opcion('SIN_EXISTENCIA') + opcion('OTRO_NOMBRE') + opcion('D') + '</div>' + otro + '</div>';
+    }).join('');
+    actualizarBotonCerrar();
+  }
+
+  function cambioNoEncontrado(e) {
+    const el = e.target;
+    const idFila = el.dataset.id;
+    const it = inv.items.find((x) => x.idFila === idFila);
+    if (!it) return;
+    if (el.dataset.ne === 'causa') {
+      if (el.value === 'OTRO_NOMBRE') {
+        ui.causaTemporal[idFila] = 'OTRO_NOMBRE';
+        if (it.marca !== 'OTRO_NOMBRE') Conteo.asignarCausa(inv, it, '', '');
+      } else {
+        delete ui.causaTemporal[idFila];
+        Conteo.asignarCausa(inv, it, el.value, '');
+      }
+    } else if (el.dataset.ne === 'otro') {
+      if (el.value === '__texto' || el.value === '') {
+        Conteo.asignarCausa(inv, it, '', '');
+        ui.causaTemporal[idFila] = 'OTRO_NOMBRE';
+        pintarNoEncontrados();
+        const campo = document.querySelector('[data-ne="texto"][data-id="' + idFila + '"]');
+        if (campo && el.value === '__texto') {
+          campo.classList.remove('oculto');
+          campo.focus();
+        }
+        guardar();
+        return;
+      }
+      Conteo.asignarCausa(inv, it, 'OTRO_NOMBRE', el.value);
+    } else if (el.dataset.ne === 'texto') {
+      const r = Conteo.asignarCausa(inv, it, el.value.trim() ? 'OTRO_NOMBRE' : '', el.value);
+      if (!r.ok) return;
+    }
+    guardar();
+    pintarNoEncontrados();
   }
 
   function pintarCaja() {
@@ -551,9 +808,11 @@
 
   function actualizarBotonCerrar() {
     const faltanCaja = Conteo.itemsCaja(inv).filter((it) => it.sisFinal === null).length;
+    const faltanCausa = Conteo.itemsNoEncontrados(inv).filter((it) => !Conteo.CAUSAS.includes(it.marca)).length;
     let requisito = '';
     if (!navigator.onLine) requisito = 'Necesitas internet para cerrar el inventario.';
     else if (faltanCaja > 0) requisito = 'Falta revisar en caja ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
+    else if (faltanCausa > 0) requisito = 'Falta indicar por qué no se encontraron ' + faltanCausa + (faltanCausa === 1 ? ' producto.' : ' productos.');
     $('textoRequisitoCierre').textContent = requisito;
     $('botonCerrar').disabled = !navigator.onLine;
   }
@@ -564,11 +823,19 @@
       if (pendiente) $('caja-' + pendiente.idFila).scrollIntoView({ behavior: 'smooth', block: 'center' });
       return aviso('Completa la revisión en caja de todos los productos de la lista.');
     }
+    if (!Conteo.listoParaCerrar(inv)) {
+      const sinCausa = Conteo.itemsNoEncontrados(inv).find((it) => !Conteo.CAUSAS.includes(it.marca));
+      if (sinCausa) $('ne-' + sinCausa.idFila).scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return aviso('Indica por qué no se encontró cada producto de la lista "Productos no encontrados".');
+    }
     if (!navigator.onLine) return aviso('Necesitas internet para cerrar el inventario.');
 
     const r = Conteo.resumen(inv);
-    const pregunta = (r.faltan > 0 ? 'Quedan ' + r.faltan + ' productos SIN CONTAR y aparecerán así en el reporte.\n\n' : '') +
-      '¿Cerrar el inventario? Se generará el PDF, se guardará en Drive y se enviará a los jefes. Ya no podrás modificarlo.';
+    const pregunta = esAud()
+      ? '¿Cerrar este departamento de la auditoría? Se generará el PDF y una hoja para que los jefes corrijan, ' +
+        'se guardarán en la carpeta de auditoría y se enviarán a los jefes. Ya no podrás modificarlo.'
+      : (r.faltan > 0 ? 'Quedan ' + r.faltan + ' productos SIN CONTAR y aparecerán así en el reporte.\n\n' : '') +
+        '¿Cerrar el inventario? Se generará el PDF, se guardará en Drive y se enviará a los jefes. Ya no podrás modificarlo.';
     if (!confirm(pregunta)) return;
 
     const restaurar = ocupado($('botonCerrar'), 'Generando reporte…');
@@ -595,9 +862,58 @@
   function abrirAyuda() {
     const a = AYUDA[ui.pantalla] || AYUDA.pantallaSucursal;
     $('tituloAyuda').textContent = a.titulo;
-    $('contenidoAyuda').innerHTML = a.html;
+    $('contenidoAyuda').innerHTML = a.html + '<hr><p class="chico"><b>¿Algo falló o tienes una idea?</b> ' +
+      'Toca el botón <b>!</b> de arriba para reportarlo. Se manda con una imagen de la pantalla.</p>';
     $('textoVersion').textContent = 'GoInventory ' + VERSION_APP;
     $('ventanaAyuda').classList.remove('oculto');
+  }
+
+  /* ======================================================================
+     Reportar problema, mejora o comentario
+     ====================================================================== */
+
+  async function abrirReporte() {
+    // La imagen se toma ANTES de abrir la ventana, para que muestre la pantalla donde estaba.
+    const boton = $('botonReportar');
+    boton.disabled = true;
+    ui.capturaReporte = await Reportes.capturar();
+    boton.disabled = false;
+    $('campoReporte').value = '';
+    errorVentana('repError', '');
+    cambiarTipoReporte('PROBLEMA');
+    $('casillaCaptura').checked = !!ui.capturaReporte;
+    $('casillaCaptura').disabled = !ui.capturaReporte;
+    $('vistaCaptura').classList.toggle('oculto', !ui.capturaReporte);
+    if (ui.capturaReporte) $('vistaCaptura').src = ui.capturaReporte;
+    const n = Reportes.pendientes();
+    $('textoReportesPendientes').textContent = n > 0 ? n + ' reporte(s) esperando internet para enviarse.' : '';
+    abrirVentana('ventanaReporte');
+  }
+
+  function cambiarTipoReporte(tipo) {
+    ui.tipoReporte = tipo;
+    document.querySelectorAll('#ventanaReporte .selector-op').forEach((b) => b.classList.toggle('activo', b.dataset.tiporep === tipo));
+  }
+
+  async function enviarReporte() {
+    const mensaje = $('campoReporte').value.trim();
+    if (mensaje.length < 5) return errorVentana('repError', 'Escribe qué pasó o qué te gustaría mejorar.');
+    cerrarVentana('ventanaReporte');
+    const r = await Reportes.agregar({
+      tipo: ui.tipoReporte,
+      mensaje: mensaje,
+      captura: $('casillaCaptura').checked ? ui.capturaReporte : ''
+    });
+    aviso(r.quedan === 0 ? 'Reporte enviado. ¡Gracias!' : 'Reporte guardado. Se enviará solo cuando haya internet.', 'exito', 4);
+  }
+
+  /** Lo que acompaña a cada reporte para saber dónde estaba la persona. */
+  function contextoReporte() {
+    return {
+      persona: inv ? inv.empleado : '',
+      inventario: inv ? inv.tipo + ' · ' + inv.sucursal + ' (' + inv.idSesion + ')' : (ui.sucursal ? ui.sucursal.sucursal : ''),
+      pantalla: ui.pantalla || ''
+    };
   }
 
   /* ======================================================================
@@ -613,6 +929,9 @@
 
   function enlazarEventos() {
     $('botonAyuda').onclick = abrirAyuda;
+    $('botonReportar').onclick = abrirReporte;
+    document.querySelectorAll('#ventanaReporte .selector-op').forEach((b) => { b.onclick = () => cambiarTipoReporte(b.dataset.tiporep); });
+    $('botonEnviarReporte').onclick = enviarReporte;
     document.querySelectorAll('[data-cerrar]').forEach((b) => {
       b.onclick = () => $(b.dataset.cerrar).classList.add('oculto');
     });
@@ -667,14 +986,36 @@
     };
 
     // Escáner
-    $('botonEscanear').onclick = abrirEscaner;
+    $('botonEscanear').onclick = () => abrirEscaner('IR');
     $('botonCerrarEscaner').onclick = cerrarEscaner;
     $('botonCodigoManual').onclick = () => {
       const c = $('campoCodigoManual').value.trim();
       if (!c) return;
       cerrarEscaner();
-      irACodigo(c);
+      codigoLeido(c);
     };
+    $('campoCodigoManual').onkeydown = (e) => { if (e.key === 'Enter') $('botonCodigoManual').click(); };
+
+    // Verificación del código
+    $('botonVerificar').onclick = () => abrirEscaner('VERIFICAR');
+    $('botonSinCodigo').onclick = () => {
+      if (confirm('¿Confirmas que "' + itemActual().producto + '" no tiene código de barras?')) marcarSinCodigo();
+    };
+    $('botonOtroReescanear').onclick = () => { cerrarVentana('ventanaOtro'); abrirEscaner('VERIFICAR'); };
+    $('botonNcCorregir').onclick = corregirCodigo;
+    $('botonNcEsOtro').onclick = () => { cerrarVentana('ventanaNoCoincide'); abrirAgregarN(ui.codigoPendiente); };
+    $('botonNcReescanear').onclick = () => { cerrarVentana('ventanaNoCoincide'); abrirEscaner('VERIFICAR'); };
+    $('botonNlEnviar').onclick = enviarNoListado;
+    $('campoNlNombre').onkeydown = (e) => { if (e.key === 'Enter') enviarNoListado(); };
+    $('botonNlReescanear').onclick = () => { cerrarVentana('ventanaNoListado'); abrirEscaner('VERIFICAR'); };
+    $('botonNlSinCodigo').onclick = () => { cerrarVentana('ventanaNoListado'); marcarSinCodigo(); };
+
+    // Productos no listados [N] (auditoría)
+    $('botonAgregarN').onclick = () => abrirAgregarN('');
+    $('botonNEscanear').onclick = () => abrirEscaner('N');
+    $('botonNGuardar').onclick = guardarNoListado;
+    $('botonAnularN').onclick = anularNoListado;
+    $('listaNoEncontrados').addEventListener('change', cambioNoEncontrado);
 
     // Caja (los campos se crean dinámicamente; se escucha en el contenedor)
     $('listaCaja').addEventListener('change', (e) => {
@@ -685,9 +1026,9 @@
     $('botonInicio').onclick = () => iniciarSinInventario();
 
     // Conexión
-    window.addEventListener('online', () => { actualizarConexion(); sincronizarAhora(); });
+    window.addEventListener('online', () => { actualizarConexion(); sincronizarAhora(); Reportes.enviarPendientes(); });
     window.addEventListener('offline', actualizarConexion);
-    setInterval(sincronizarAhora, 30000);
+    setInterval(() => { sincronizarAhora(); Reportes.enviarPendientes(); }, 30000);
 
     // Al salir de la app se anota la hora; al volver se decide si pedir PIN.
     document.addEventListener('visibilitychange', () => {
@@ -701,16 +1042,34 @@
     });
   }
 
+  /**
+   * Un inventario que se empezó con la versión 2.0 (antes de actualizar)
+   * no trae los campos nuevos: se completan para que siga funcionando.
+   */
+  function prepararGuardado(i) {
+    i.modo = i.modo || 'DIARIO';
+    i.catalogo = i.catalogo || {};
+    i.items.forEach((it) => {
+      if (it.verificacion === undefined) it.verificacion = '';
+      if (it.codigoNuevo === undefined) it.codigoNuevo = '';
+      if (it.marca === undefined) it.marca = '';
+      if (it.detalleMarca === undefined) it.detalleMarca = '';
+      it.nuevo = !!it.nuevo;
+    });
+  }
+
   function iniciar() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    Reportes.configurar(contextoReporte);
     enlazarEventos();
     actualizarConexion();
 
     inv = Almacen.inventario();
+    if (inv) prepararGuardado(inv);
     if (!inv) return iniciarSinInventario();
     if (caducado(inv)) {
-      return inventarioTerminado('El inventario de ' + inv.tipo + ' caducó a la medianoche. Los jefes recibirán el reporte incompleto.');
+      return inventarioTerminado(textoCaducado(inv));
     }
     if (necesitaBloqueo()) return mostrarBloqueo();
     retomar();

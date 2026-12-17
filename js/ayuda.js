@@ -25,8 +25,10 @@ const AYUDA = {
         <li>Toca <b>Empezar a contar</b>. El inventario se descarga al teléfono y desde ahí
           puedes contar <b>sin internet</b>.</li>
       </ol>
-      <p>Un inventario marcado como “Lo cuenta: …” ya es de otra persona y solo ella puede continuarlo.</p>
-      <p>Los inventarios caducan a la medianoche del día en que se cargaron.</p>`
+      <p>Un inventario marcado como “Lo cuenta: …” ya es de otra persona y solo ella puede continuarlo.
+        Si son varios contando, cada quien toma un departamento distinto.</p>
+      <p>Los inventarios caducan a la medianoche del día en que se cargaron. Los marcados como
+        <b>AUDITORÍA</b> duran 48 horas.</p>`
   },
   pantallaBloqueo: {
     titulo: 'Continuar inventario',
@@ -42,10 +44,21 @@ const AYUDA = {
     titulo: 'Cómo contar',
     html: `
       <ol>
-        <li>Cuenta el producto que aparece en la tarjeta y escribe cuántos hay. Toca <b>Guardar y siguiente</b>.</li>
+        <li><b>Primero escanea el producto</b> con <b>Escanear producto</b> para confirmar su código.
+          Si no tiene código de barras, toca <b>Este producto no tiene código</b>.</li>
+        <li>Si el código es de <b>otro producto</b>, la app te dice de cuál: revisa que tengas el producto correcto y escanea de nuevo.</li>
+        <li>Si el código no es de ningún producto:
+          <ul>
+            <li><b>Inventario normal:</b> escribe el nombre del producto que tienes en la mano para reportarlo;
+              luego escanea de nuevo o márcalo sin código.</li>
+            <li><b>Auditoría:</b> elige si es el código correcto de ese producto <b>[C]</b> o si es otro producto que no está en la lista <b>[N]</b>.</li>
+          </ul>
+        </li>
+        <li>Ya verificado, cuenta y escribe cuántos hay. Toca <b>Guardar y siguiente</b>.</li>
         <li>Si no coincide con el sistema, te avisa la diferencia: <b>vuelve a contar</b> y guarda el nuevo número,
           o toca <b>Confirmar</b> si ya estás seguro.</li>
-        <li><b>Escanear</b> abre la cámara: apunta al código de barras y la app salta a ese producto.</li>
+        <li><b>Ir a producto</b> abre la cámara: la app salta al producto de ese código (y ya queda verificado).</li>
+        <li><b>Producto no listado [N]</b> (solo auditoría): agrega un producto que está en la tienda pero no en la lista.</li>
         <li><b>Buscar</b> encuentra productos por nombre o código y muestra los que faltan.</li>
         <li><b>Saltar por ahora</b> deja el producto para después; volverá a aparecer.</li>
         <li>Si el producto tiene empaque (caja, paquete), escribe empaques y sueltos y la app suma el total.</li>
@@ -62,8 +75,15 @@ const AYUDA = {
         <li>En la caja (punto de venta), busca cada uno y escribe cuántos marca <b>ahora</b> el sistema.</li>
         <li>La app calcula lo que se vendió mientras contabas y la <b>diferencia real</b>.</li>
         <li>Si el sistema marca <b>más</b> que al cargar el inventario, escribe una nota (por ejemplo: “entró mercancía”).</li>
+        <li><b>Auditoría:</b> abajo aparecen los productos que no se escanearon. Elige por qué en cada uno:
+          no hay existencia ahora, está con otro nombre o está descontinuado <b>[D]</b>.</li>
         <li>Toca <b>Cerrar inventario</b>. Necesitas internet: se genera el PDF, se guarda en Drive y se manda a los jefes.</li>
       </ol>`
+  },
+  reportar: {
+    titulo: 'Reportar',
+    html: `<p>Con el botón <b>!</b> de arriba puedes reportar un problema, sugerir una mejora o dejar un comentario.
+      Se manda al administrador con una imagen de la pantalla. Si no hay internet, se envía solo después.</p>`
   },
   pantallaListo: {
     titulo: 'Inventario cerrado',

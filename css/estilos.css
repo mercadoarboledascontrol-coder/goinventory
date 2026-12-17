@@ -159,3 +159,31 @@ input:focus, select:focus { outline: 3px solid #bfdbfe; border-color: var(--prim
 }
 .ayuda ol, .ayuda ul { padding-left: 22px; margin: 0 0 12px; }
 .ayuda li { margin-bottom: 8px; line-height: 1.45; }
+
+/* ---------- Versión 2.1: verificación, auditoría y reportes ---------- */
+.boton-reportar { font-size: 17px; }
+.verificar { background: #eff6ff; border: 2px dashed #93c5fd; border-radius: 12px; padding: 12px 12px 2px; margin-bottom: 12px; }
+.verificar p { margin-bottom: 10px; }
+.verificacion { display: inline-block; font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 99px; margin-bottom: 12px; }
+.verificacion.ok { background: var(--exito-fondo); color: var(--exito); }
+.verificacion.sin { background: #e8edf4; color: var(--texto); }
+.verificacion.corregido { background: var(--aviso-fondo); color: var(--aviso); }
+.verificacion.nuevo { background: #ede9fe; color: #6d28d9; }
+.alerta-aviso { background: var(--aviso-fondo); color: #92400e; border: 1px solid #fde68a; }
+.etiqueta-auditoria { background: #ede9fe; color: #6d28d9; }
+.item-noenc { border: 1px solid var(--borde); border-radius: 12px; padding: 12px; margin-top: 10px; background: #fafbfd; }
+.item-noenc.listo { border-color: #86efac; background: #f0fdf4; }
+.item-noenc strong { font-size: 16px; }
+.opciones-causa { display: grid; gap: 6px; margin: 8px 0; }
+.opcion-causa { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--borde); border-radius: 10px; background: #fff; font-weight: 600; font-size: 15px; color: var(--texto); }
+.opcion-causa input { width: auto; margin: 0; }
+textarea {
+  width: 100%; padding: 12px; font-size: 16px; margin-bottom: 12px; font-family: inherit;
+  border: 1px solid var(--borde); border-radius: 10px; resize: vertical;
+}
+.casilla { display: flex; align-items: center; gap: 8px; color: var(--texto); }
+.casilla input { width: auto; margin: 0; }
+.vista-captura { width: 100%; max-height: 180px; object-fit: contain; border: 1px solid var(--borde); border-radius: 8px; margin: 6px 0 12px; }
+.texto-error { color: var(--error); font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+/* El escáner se abre encima de otras ventanas (por ejemplo, al agregar un [N]). */
+#ventanaEscaner { z-index: 60; }
