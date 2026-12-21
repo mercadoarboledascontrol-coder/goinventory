@@ -9,7 +9,7 @@
  */
 const Servidor = (() => {
   /** Errores que significan que este inventario ya no se puede usar en el teléfono. */
-  const ERRORES_FINALES = ['CADUCADO', 'CERRADO', 'NO_EXISTE', 'SESION_INVALIDA'];
+  const ERRORES_FINALES = ['CADUCADO', 'CERRADO', 'NO_EXISTE', 'SESION_INVALIDA', 'CANCELADO'];
   let sincronizando = null;
   let mantenimiento = false;
   let alCambiar = () => {};

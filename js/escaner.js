@@ -113,18 +113,39 @@ const Escaner = (() => {
   /** Apaga la cámara (siempre se puede llamar, aunque ya esté apagada). */
   async function detener() {
     esperandoLectura = false;
+    const flash = linterna;
+    const estabaEncendido = linternaEncendida;
     linterna = null;
     linternaEncendida = false;
     if (!lector) return;
     const actual = lector;
     lector = null;
+    // Algunos teléfonos dejan el flash prendido aunque se apague la cámara: primero se apaga a mano.
+    if (flash && estabaEncendido) {
+      try { await flash.apply(false); } catch (e) { /* ya estaba apagado */ }
+    }
+    // Se guardan las pistas de video para cortarlas aunque la librería falle al detenerse.
+    let pistas = [];
+    try {
+      document.querySelectorAll('video').forEach((v) => {
+        if (v.srcObject && v.srcObject.getTracks) pistas = pistas.concat(v.srcObject.getTracks());
+      });
+    } catch (e) { /* sin video */ }
     try {
       if (actual.isScanning) await actual.stop();
       actual.clear();
     } catch (e) {
       // La cámara ya estaba apagada.
     }
+    pistas.forEach((t) => {
+      try {
+        if (t.readyState === 'live') t.stop();
+      } catch (e) { /* ya detenida */ }
+    });
   }
 
-  return { iniciar, detener, cambiarFlash };
+  /** true si el flash está encendido ahora. */
+  const flashEncendido = () => linternaEncendida;
+
+  return { iniciar, detener, cambiarFlash, flashEncendido };
 })();

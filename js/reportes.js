@@ -45,7 +45,12 @@ const Reportes = (() => {
         return;
       } catch (e) {
         const conImagen = lista.find((r) => r.captura);
+        const conFoto = lista.find((r) => r.foto);
         if (conImagen) conImagen.captura = '';
+        else if (conFoto) {
+          conFoto.foto = '';
+          if (!conFoto.textoEnviado) conFoto.sinFoto = '(la foto no cupo en el teléfono)';
+        }
         else if (lista.length > 0) lista = lista.slice(1);
         else return;
       }
@@ -116,6 +121,18 @@ const Reportes = (() => {
     return enviarPendientes();
   }
 
+  /**
+   * Guarda un reporte de producto dañado e intenta enviarlo (texto primero, luego la foto).
+   * @param {{persona:string, codigoProducto:string, producto:string, cantidad:number, motivo:string,
+   *   foto:string, sinFoto:string, inventario:string}} d
+   */
+  function agregarDanado(d) {
+    const cola = leerCola();
+    cola.push(Object.assign({ clase: 'DANADO', id: idUnico(), ts: Date.now() }, d));
+    guardarCola(cola);
+    return enviarPendientes();
+  }
+
   /** Cambia un reporte de la cola (por ejemplo, para marcar que ya se mandó el texto). */
   function actualizarEnCola(id, cambios) {
     guardarCola(leerCola().map((x) => (x.id === id ? Object.assign(x, cambios) : x)));
@@ -139,12 +156,25 @@ const Reportes = (() => {
         if (cola.length === 0) break;
         const r = cola[0];
         try {
-          if (!r.textoEnviado) {
+          if (r.clase === 'DANADO') {
+            if (!r.textoEnviado) {
+              const datos = Object.assign({ codigo }, r, { foto: undefined, conFoto: !!r.foto });
+              await Servidor.llamar('reportarDanado', datos, 60);
+              actualizarEnCola(r.id, { textoEnviado: true, conFoto: !!r.foto });
+            }
+            if (r.foto || r.conFoto) {
+              try {
+                await Servidor.llamar('adjuntarFotoDanado', { codigo, id: r.id, foto: r.foto || '' }, 90);
+              } catch (e) {
+                if (e.codigo === 'SIN_RED') throw e;
+              }
+            }
+          } else if (!r.textoEnviado) {
             const datos = Object.assign({ codigo }, r, { captura: undefined, conCaptura: !!r.captura });
             await Servidor.llamar('reportar', datos, 60);
             actualizarEnCola(r.id, { textoEnviado: true });
           }
-          if (r.captura) {
+          if (r.clase !== 'DANADO' && r.captura) {
             try {
               await Servidor.llamar('adjuntarCaptura', { codigo, id: r.id, captura: r.captura }, 90);
             } catch (e) {
@@ -215,7 +245,7 @@ const Reportes = (() => {
   }
 
   return {
-    configurar, capturar, agregar, enviarPendientes, reportarError,
+    configurar, capturar, agregar, agregarDanado, enviarPendientes, reportarError,
     pendientes: () => leerCola().length,
     ultimoFallo: () => ultimoFallo
   };

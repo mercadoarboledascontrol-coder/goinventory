@@ -20,10 +20,14 @@ const Conteo = (() => {
   const VERIF = { ESCANEADO: 'ESCANEADO', SIN_CODIGO: 'SIN_CODIGO', CORREGIDO: 'CORREGIDO', MANUAL: 'MANUAL', SIN_CAMARA: 'SIN_CAMARA' };
   const MARCA = { N: 'N', N_ANULADO: 'N_ANULADO', D: 'D', SIN_EXISTENCIA: 'SIN_EXISTENCIA', OTRO_NOMBRE: 'OTRO_NOMBRE' };
   const CAUSAS = [MARCA.SIN_EXISTENCIA, MARCA.OTRO_NOMBRE, MARCA.D];
+  /** Para saber si un número cambió (reconteo). */
   const TOLERANCIA = 0.0001;
+  /** Productos a granel: una diferencia menor a 0.1 (de más o de menos) cuenta como que cuadra. */
+  const MARGEN = 0.1;
 
   const redondear = (n) => Math.round(n * 1000) / 1000;
   const iguales = (a, b) => Math.abs(a - b) < TOLERANCIA;
+  const cuadra = (a, b) => Math.abs(redondear(a - b)) < MARGEN;
   const idUnico = () =>
     (self.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
@@ -32,7 +36,7 @@ const Conteo = (() => {
 
   /** Prepara un inventario recién descargado para guardarlo en el teléfono. */
   function preparar(inventario) {
-    // Hora (según el reloj del teléfono) en que vence: medianoche, o 48 h si es auditoría.
+    // Hora (según el reloj del teléfono) en que vence: 24 h después de importarse, o 48 h si es auditoría.
     inventario.vence = Date.now() + inventario.venceEnMs;
     inventario.modo = inventario.modo || 'DIARIO';
     inventario.catalogo = inventario.catalogo || {};
@@ -43,6 +47,10 @@ const Conteo = (() => {
       it.marca = it.marca || '';
       it.detalleMarca = it.detalleMarca || '';
       it.nuevo = !!it.nuevo;
+      it.multiplicadores = it.multiplicadores || (it.multiplicador ? [it.multiplicador] : []);
+      it.revision = it.revision || '';
+      it.danados = it.danados || 0;
+      it.motivoDanados = it.motivoDanados || '';
     });
     inventario.pendientes = {};
     inventario.eventos = [];
@@ -73,10 +81,12 @@ const Conteo = (() => {
    */
   function calcular(item) {
     const referencia = item.sisFinal === null ? item.existencia : item.sisFinal;
+    let diferencia = item.conteoFinal === null ? null : redondear(item.conteoFinal - referencia);
+    if (diferencia !== null && Math.abs(diferencia) < MARGEN) diferencia = 0;
     return {
       referencia,
       vendidos: item.sisFinal === null ? 0 : redondear(item.existencia - item.sisFinal),
-      diferencia: item.conteoFinal === null ? null : redondear(item.conteoFinal - referencia)
+      diferencia
     };
   }
 
@@ -85,6 +95,7 @@ const Conteo = (() => {
     if (item.estado === ESTADO.OK) {
       item.sisFinal = null;
       item.nota = '';
+      item.revision = '';
     }
   }
 
@@ -273,7 +284,7 @@ const Conteo = (() => {
       return { coincide: true, diferencia: 0 };
     }
     quitarCausaSiSeCuenta(item);
-    const coincide = iguales(c, item.existencia);
+    const coincide = cuadra(c, item.existencia);
     let evento = null;
 
     if (item.conteoInicial === null) {
@@ -304,7 +315,7 @@ const Conteo = (() => {
       item.veces += 1;
     }
     item.conteoFinal = c;
-    item.estado = iguales(c, item.existencia) ? ESTADO.OK : ESTADO.DIFERENCIA;
+    item.estado = cuadra(c, item.existencia) ? ESTADO.OK : ESTADO.DIFERENCIA;
     limpiarCajaSiCuadra(item);
     marcarCambio(inv, item, { tipo: 'CONFIRMA_DIFERENCIA', anterior: item.existencia, nuevo: c });
     return true;
@@ -321,7 +332,7 @@ const Conteo = (() => {
    * Guarda lo que marca el sistema en caja para un producto con diferencia.
    * @return {{ok:boolean, mensaje?:string, calculo?:Object}}
    */
-  function guardarCaja(inv, item, valorSistema, nota) {
+  function guardarCaja(inv, item, valorSistema, nota, cuando) {
     const sis = parseFloat(String(valorSistema).replace(',', '.'));
     if (String(valorSistema).trim() === '' || isNaN(sis) || sis < 0) {
       return { ok: false, mensaje: 'Escribe cuántos marca el sistema (un número igual o mayor a 0).' };
@@ -335,13 +346,43 @@ const Conteo = (() => {
       };
     }
     const s = redondear(sis);
+    const revision = cuando === 'MOMENTO' ? 'MOMENTO' : 'FINAL';
     const cambio = item.sisFinal === null || !iguales(s, item.sisFinal) || notaLimpia !== item.nota;
     if (cambio) {
       item.sisFinal = s;
       item.nota = notaLimpia;
+      item.revision = revision;
       marcarCambio(inv, item, { tipo: 'REVISION_CAJA', anterior: item.existencia, nuevo: s, detalle: notaLimpia });
     }
     return { ok: true, calculo: calcular(item) };
+  }
+
+  /**
+   * Piezas dañadas dentro del conteo (ej. contaste 10 y 2 están dañadas).
+   * @return {{ok:boolean, mensaje?:string}}
+   */
+  function guardarDanados(inv, item, cantidad, motivo, conteo) {
+    const n = cantidad === null || cantidad === undefined || String(cantidad).trim() === ''
+      ? 0 : parseFloat(String(cantidad).replace(',', '.'));
+    if (isNaN(n) || n < 0) return { ok: false, mensaje: 'Las piezas dañadas deben ser un número (0 o más).' };
+    const d = redondear(n);
+    const total = conteo === undefined ? item.conteoFinal : conteo;
+    if (d > 0 && total !== null && d > total + TOLERANCIA) {
+      return { ok: false, mensaje: 'Las dañadas (' + d + ') no pueden ser más que lo que contaste (' + total + '). Inclúyelas en el total.' };
+    }
+    const m = d > 0 ? String(motivo || '').trim().slice(0, 200) : '';
+    if (d > 0 && !m) return { ok: false, mensaje: 'Escribe qué les pasó a las piezas dañadas.' };
+    if (!iguales(d, item.danados || 0) || m !== (item.motivoDanados || '')) {
+      item.danados = d;
+      item.motivoDanados = m;
+      marcarCambio(inv, item, null);
+    }
+    return { ok: true };
+  }
+
+  /** true si ya no queda ningún producto PENDIENTE (todos contados, saltados o con causa). */
+  function todoRecorrido(inv) {
+    return delCatalogo(inv).every((it) => it.estado !== ESTADO.PENDIENTE || CAUSAS.includes(it.marca));
   }
 
   /** Productos del catálogo (sin los no listados [N] que se agregaron). */
@@ -424,6 +465,7 @@ const Conteo = (() => {
   }
 
   function hayPendientes(inv) {
+    if (!inv) return false;
     return Object.keys(inv.pendientes).length > 0 || inv.eventos.length > 0;
   }
 
@@ -438,7 +480,8 @@ const Conteo = (() => {
           idFila: it.idFila, conteoInicial: it.conteoInicial, conteoFinal: it.conteoFinal,
           sisFinal: it.sisFinal, veces: it.veces, nota: it.nota, estado: it.estado, hora: it.hora, rev: it.rev,
           verificacion: it.verificacion || '', codigoNuevo: it.codigoNuevo || '',
-          marca: it.marca || '', detalleMarca: it.detalleMarca || ''
+          marca: it.marca || '', detalleMarca: it.detalleMarca || '',
+          revision: it.revision || '', danados: it.danados || 0, motivoDanados: it.motivoDanados || ''
         };
         if (it.nuevo) l.nuevo = { producto: it.producto, codigo: it.codigo };
         return l;
@@ -460,7 +503,7 @@ const Conteo = (() => {
   }
 
   return {
-    ESTADO, VERIF, MARCA, CAUSAS, redondear, preparar, calcular, guardarConteo, confirmarDiferencia, saltar, guardarCaja,
+    ESTADO, VERIF, MARCA, CAUSAS, MARGEN, redondear, cuadra, guardarDanados, todoRecorrido, preparar, calcular, guardarConteo, confirmarDiferencia, saltar, guardarCaja,
     resumen, siguientePorContar, buscarPorCodigo, filtrar, itemsCaja, cajaCompleta,
     hayPendientes, paquete, confirmarEnviado,
     esAuditoria, verificado, compararCodigo, duenoDeCodigo, marcarVerificado, marcarSinCodigo, corregirCodigo,

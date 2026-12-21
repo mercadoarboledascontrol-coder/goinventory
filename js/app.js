@@ -82,14 +82,14 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  /** true si ya pasó la hora de vencimiento (medianoche, o 48 h en auditoría). */
+  /** true si ya pasó la hora de vencimiento (24 h después de cargarse, o 48 h en auditoría). */
   const caducado = (i) => Date.now() >= i.vence;
   const esAud = () => inv && Conteo.esAuditoria(inv);
 
   function textoCaducado(i) {
     return Conteo.esAuditoria(i)
       ? 'La auditoría de ' + i.tipo + ' venció. Los jefes recibirán el reporte incompleto.'
-      : 'El inventario de ' + i.tipo + ' caducó a la medianoche. Los jefes recibirán el reporte incompleto.';
+      : 'El inventario de ' + i.tipo + ' venció (24 horas). Los jefes recibirán el reporte incompleto.';
   }
 
   /** Muestra un error dentro de una ventana (el aviso general queda tapado por la ventana). */
@@ -223,6 +223,16 @@
      2. Inventarios y quién cuenta
      ====================================================================== */
 
+  /** Inventario de la lista que ya se contó completo pero nadie ha cerrado. */
+  const sinEnviar = (i) => i.estado === 'EN_CURSO' && i.contados > 0 && i.porContar === 0;
+
+  /** true si en este teléfono ya no falta ningún producto por contar. */
+  function conteoTerminado() {
+    if (!inv) return false;
+    const r = Conteo.resumen(inv);
+    return r.total > 0 && r.contados + r.conCausa >= r.total;
+  }
+
   function mostrarInventarios() {
     const s = ui.sucursal;
     barraSuperior(s.sucursal, 'Elige un inventario');
@@ -237,13 +247,21 @@
         '<button class="item-inventario' + (i.empleado ? ' bloqueado' : '') +
         (i.idSesion === ui.elegido ? ' elegido' : '') + '" data-id="' + escapar(i.idSesion) + '">' +
         '<strong>' + escapar(i.tipo) + '</strong>' +
-        (i.modo === 'AUDITORIA'
-          ? '<span class="etiqueta etiqueta-auditoria">AUDITORÍA · vence ' + escapar(i.vence) + '</span><br>' : '') +
-        i.totalProductos + ' productos · cargado ' + escapar(i.cargado) + '<br>' +
+        (i.modo === 'AUDITORIA' ? '<span class="etiqueta etiqueta-auditoria">AUDITORÍA</span><br>' : '') +
+        '📦 ' + i.totalProductos + ' productos · ⏰ vence ' + escapar(i.vence) + '<br>' +
         (i.empleado
           ? '<span class="etiqueta etiqueta-saltado">Lo cuenta: ' + escapar(i.empleado) + '</span>'
           : '<span class="etiqueta etiqueta-ok">Disponible</span>') +
+        (sinEnviar(i)
+          ? '<br><span class="etiqueta etiqueta-diferencia">⚠ Ya está contado, pero NO se ha enviado</span>'
+          : (i.contados > 0 ? '<br><span class="tenue chico">Lleva ' + i.contados + ' de ' + (i.contados + i.porContar) + ' contados</span>' : '')) +
         '</button>').join('');
+      const pendientes = s.inventarios.filter(sinEnviar);
+      if (pendientes.length > 0) {
+        aviso((pendientes.length === 1 ? 'El inventario de ' + pendientes[0].tipo + ' ya está contado'
+          : pendientes.length + ' inventarios ya están contados') +
+          ' pero NO se ha enviado. Quien lo contó debe entrar y tocar 📤 Enviar reporte.', 'aviso', 12);
+      }
     }
 
     $('campoEmpleado').innerHTML = s.empleados.length === 0
@@ -300,7 +318,12 @@
       guardar();
       $('campoPin').value = '';
       mostrarConteo();
-      aviso('Inventario descargado. Ya puedes contar aunque no tengas internet.', 'exito', 4);
+      if (inv.apruebaMult && inv.multPendientes > 0) {
+        aviso('Hay ' + inv.multPendientes + (inv.multPendientes === 1 ? ' multiplicador' : ' multiplicadores') +
+          ' por aprobar. Toca ⋮ → Multiplicadores por aprobar.', 'aviso', 8);
+      } else {
+        aviso('Inventario descargado. Ya puedes contar aunque no tengas internet.', 'exito', 4);
+      }
     } catch (e) {
       aviso(e.message);
     } finally {
@@ -359,6 +382,7 @@
 
   function mostrarConteo() {
     inv.pantalla = 'conteo';
+    try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio: se avisa al guardar */ }
     barraSuperior(inv.tipo + ' · ' + inv.sucursal, (esAud() ? 'AUDITORÍA · ' : '') + inv.empleado);
     $('botonAgregarN').classList.toggle('oculto', !esAud());
     mostrar('pantallaConteo');
@@ -368,6 +392,14 @@
   function pintarConteo() {
     const it = itemActual();
     const r = Conteo.resumen(inv);
+    $('avisoSinEnviar').classList.toggle('oculto', !conteoTerminado());
+    // "Terminar y enviar" solo aparece cuando ya no queda ningún producto pendiente.
+    const recorrido = Conteo.todoRecorrido(inv);
+    $('botonIrCaja').classList.toggle('oculto', !recorrido);
+    const pendientes = r.faltan - r.conCausa - inv.items.filter((x) => !x.nuevo && x.estado === Conteo.ESTADO.SALTADO &&
+      !Conteo.CAUSAS.includes(x.marca)).length;
+    $('textoFaltanTerminar').textContent = recorrido ? ''
+      : (pendientes === 1 ? 'Falta 1 producto' : 'Faltan ' + pendientes + ' productos') + ' para poder terminar.';
     $('textoProgreso').textContent = r.contados + ' de ' + r.total + ' contados' +
       (r.conCausa ? ' · ' + r.conCausa + ' no encontrados' : '') + (r.noListados ? ' · ' + r.noListados + ' [N]' : '');
     $('barraProgreso').style.width = (r.total ? ((r.contados + r.conCausa) / r.total) * 100 : 0) + '%';
@@ -421,31 +453,146 @@
     $('bloqueContar').classList.toggle('oculto', !listo);
     $('botonAnularN').classList.toggle('oculto', !it.nuevo || anulado);
 
-    $('bloqueEmpaque').classList.toggle('oculto', !it.multiplicador);
-    $('campoEmpaques').value = '';
-    $('campoSueltos').value = '';
-    if (it.multiplicador) {
-      $('etiquetaEmpaque').textContent = it.multiplicador.empaque + ' de ' + it.multiplicador.unidades + ' + sueltos';
-    }
+    pintarEmpaques(it);
+    $('puntoMenu').classList.toggle('oculto', !(inv.apruebaMult && inv.multPendientes > 0));
 
     $('campoConteo').value = it.conteoFinal === null ? '' : it.conteoFinal;
+
+    // Piezas dañadas (dentro del conteo).
+    const conDanados = (it.danados || 0) > 0;
+    $('bloqueDanados').classList.toggle('oculto', !conDanados);
+    $('botonMostrarDanados').classList.toggle('oculto', conDanados);
+    $('campoDanados').value = conDanados ? it.danados : '';
+    $('campoMotivoDanados').value = it.motivoDanados || '';
 
     // La existencia del sistema solo se muestra después del primer conteo (conteo a ciegas).
     const conDif = it.estado === Conteo.ESTADO.DIFERENCIA;
     $('alertaDiferencia').classList.toggle('oculto', !conDif);
-    $('botonConfirmar').classList.toggle('oculto', !conDif);
-    $('botonGuardar').textContent = conDif ? 'Guardar reconteo' : 'Guardar y siguiente';
+    $('botonGuardar').textContent = conDif ? '↻ Guardar reconteo' : 'Guardar y siguiente';
+    $('botonGuardar').className = 'boton ' + (conDif ? 'boton-suave' : 'boton-primario');
     $('botonSaltar').classList.toggle('oculto', it.estado !== Conteo.ESTADO.PENDIENTE || it.nuevo);
-    if (conDif) {
-      $('textoEsperado').textContent = num(it.existencia);
-      $('textoDiferencia').textContent = conSigno(it.conteoFinal - it.existencia);
-    }
+    if (conDif) pintarDiferencia(it);
     $('botonAnterior').disabled = inv.indice === 0;
     $('botonSiguiente').disabled = inv.indice === inv.items.length - 1;
     const anterior = inv.items[inv.indice - 1];
     const siguiente = inv.items[inv.indice + 1];
     $('nombreAnterior').textContent = anterior ? anterior.producto : '';
     $('nombreSiguiente').textContent = siguiente ? siguiente.producto : '';
+  }
+
+  /** Tarjeta "No cuadra": números, código de barras para BengalPOS y lo que marca ahora. */
+  function pintarDiferencia(it) {
+    $('textoEsperado').textContent = num(it.existencia);
+    $('textoContaste').textContent = num(it.conteoFinal);
+    $('textoDiferencia').textContent = conSigno(it.conteoFinal - it.existencia);
+    dibujarBarras($('barrasMomento'), it);
+    $('textoBarrasMomento').textContent = codigoPos(it) || '';
+    $('campoSisMomento').value = it.sisFinal === null ? '' : it.sisFinal;
+    $('campoNotaMomento').value = it.nota || '';
+    $('bloqueNotaMomento').classList.toggle('oculto', !(it.sisFinal !== null && it.sisFinal > it.existencia) && !it.nota);
+    errorVentana('errorSisMomento', '');
+    $('resultadoMomento').innerHTML = it.sisFinal === null ? '' : textoResultado(it);
+  }
+
+  /** Código que se escanea en BengalPOS (el corregido si lo hay). */
+  const codigoPos = (it) => String(it.codigoNuevo || it.codigo || '').trim();
+
+  /** Dibuja el código de barras del producto para escanearlo con el lector de la caja. */
+  function dibujarBarras(svg, it) {
+    const codigo = codigoPos(it);
+    svg.innerHTML = '';
+    svg.classList.toggle('oculto', !codigo);
+    if (!codigo || typeof JsBarcode === 'undefined') return;
+    const opciones = { displayValue: false, height: 70, width: 2, margin: 6 };
+    const formatos = /^\d{13}$/.test(codigo) ? ['EAN13', 'CODE128'] : /^\d{8}$/.test(codigo) ? ['EAN8', 'CODE128']
+      : /^\d{12}$/.test(codigo) ? ['UPC', 'CODE128'] : ['CODE128'];
+    for (const formato of formatos) {
+      try {
+        JsBarcode(svg, codigo, Object.assign({ format: formato }, opciones));
+        return;
+      } catch (e) {
+        // Dígito verificador inválido para ese formato: se intenta con el siguiente.
+      }
+    }
+    svg.classList.add('oculto');
+  }
+
+  /** "Cuadra ✓ / Faltan 3 / Sobran 2" con lo que marca el sistema. */
+  function textoResultado(it) {
+    const c = Conteo.calcular(it);
+    const color = c.diferencia === 0 ? 'var(--exito)' : c.diferencia < 0 ? 'var(--error)' : 'var(--info)';
+    const texto = c.diferencia === 0 ? 'Cuadra ✓' : c.diferencia < 0 ? 'Faltan ' + num(-c.diferencia) : 'Sobran ' + num(c.diferencia);
+    const movimiento = c.vendidos === 0 ? '' : (c.vendidos > 0 ? '🛒 Se vendieron ' + num(c.vendidos) : '📦 Entraron ' + num(-c.vendidos)) + ' · ';
+    return movimiento + '<span style="color:' + color + '">' + texto + '</span>';
+  }
+
+  /** "Guardar y siguiente" de la tarjeta No cuadra: guarda lo que marca BengalPOS ahora. */
+  function guardarSisMomento() {
+    const it = itemActual();
+    const n = cantidadEscrita();
+    if (n === null) return;
+    if (!guardarDanadosActual(n)) return;
+    const sis = $('campoSisMomento').value;
+    if (sis.trim() === '') return errorVentana('errorSisMomento', 'Escribe cuánto marca BengalPOS.');
+    // Si cambió la cantidad contada sin tocar "Guardar reconteo", se toma la nueva.
+    if (it.conteoFinal === null || Math.abs(n - it.conteoFinal) > 0.0001) {
+      Conteo.confirmarDiferencia(inv, it, n);
+      if (it.estado !== Conteo.ESTADO.DIFERENCIA) {
+        guardar();
+        return avanzar();
+      }
+    } else if (!it.confirmado) {
+      Conteo.confirmarDiferencia(inv, it, n);
+    }
+    it.confirmado = true;
+    const r = Conteo.guardarCaja(inv, it, sis, $('campoNotaMomento').value, 'MOMENTO');
+    if (!r.ok) {
+      $('bloqueNotaMomento').classList.remove('oculto');
+      return errorVentana('errorSisMomento', r.mensaje);
+    }
+    guardar();
+    const c = Conteo.calcular(it);
+    aviso(c.diferencia === 0 ? 'Cuadra con lo vendido ✓' : 'Guardado.', 'exito', 2);
+    avanzar();
+  }
+
+  /** "Revisar al final": se acepta la cantidad y se revisa en BengalPOS al terminar. */
+  function revisarAlFinal() {
+    const n = cantidadEscrita();
+    if (n === null) return;
+    if (!guardarDanadosActual(n)) return;
+    if (!Conteo.confirmarDiferencia(inv, itemActual(), n)) return;
+    itemActual().confirmado = true;
+    guardar();
+    avanzar();
+  }
+
+  /** Guarda las piezas dañadas escritas en la tarjeta. false si hay un error. */
+  function guardarDanadosActual(conteo) {
+    const it = itemActual();
+    if (it.nuevo && it.marca === Conteo.MARCA.N_ANULADO) return true;
+    const r = Conteo.guardarDanados(inv, it, $('campoDanados').value, $('campoMotivoDanados').value, conteo);
+    if (!r.ok) {
+      $('bloqueDanados').classList.remove('oculto');
+      aviso(r.mensaje);
+      return false;
+    }
+    return true;
+  }
+
+  /** Multiplicadores (empaques) de un producto. */
+  const multsDe = (it) => it.multiplicadores || (it.multiplicador ? [it.multiplicador] : []);
+
+  /** Un campo por empaque (ej. "Caja de 24") más los sueltos; la app suma el total. */
+  function pintarEmpaques(it) {
+    const lista = multsDe(it);
+    $('bloqueEmpaque').classList.toggle('oculto', lista.length === 0);
+    $('camposEmpaque').innerHTML = lista.map((m, i) =>
+      '<div class="fila-empaque"><label for="' + (i === 0 ? 'campoEmpaques' : 'campoEmpaques' + (i + 1)) + '">' +
+      escapar(m.empaque) + ' de ' + num(m.unidades) + (m.pendiente ? ' <span class="tenue chico">(por aprobar)</span>' : '') +
+      '</label><input id="' + (i === 0 ? 'campoEmpaques' : 'campoEmpaques' + (i + 1)) + '" data-empaque="' + i +
+      '" type="number" inputmode="decimal" step="any" min="0" placeholder="0"></div>').join('');
+    $('campoSueltos').value = '';
   }
 
   function irA(indice) {
@@ -458,9 +605,14 @@
   /** Pasa al siguiente producto sin contar o avisa si ya no quedan. */
   function avanzar() {
     const i = Conteo.siguientePorContar(inv, inv.indice);
+    // Ya no queda nada por contar (ni saltados): se pasa directo a la revisión final para enviar.
     if (i < 0) {
-      pintarConteo();
-      aviso('¡Contaste todos los productos! Toca "Terminar conteo y revisar en caja".', 'exito');
+      if (Conteo.todoRecorrido(inv)) {
+        mostrarCaja();
+        aviso('¡Contaste todo! Ahora revisa y envía.', 'exito', 4);
+      } else {
+        pintarConteo();
+      }
       return;
     }
     irA(i);
@@ -481,8 +633,11 @@
   function guardarConteo() {
     const n = cantidadEscrita();
     if (n === null) return;
+    if (!Conteo.verificado(itemActual())) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    if (!guardarDanadosActual(n)) return;
     const res = Conteo.guardarConteo(inv, itemActual(), n);
     if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    if (!res.coincide) itemActual().confirmado = false;
     guardar();
     if (itemActual().nuevo) {
       aviso('Cantidad guardada.', 'exito', 2);
@@ -492,16 +647,8 @@
     } else {
       if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
       pintarConteo();
-      $('alertaDiferencia').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('alertaDiferencia').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }
-
-  function confirmarDiferencia() {
-    const n = cantidadEscrita();
-    if (n === null) return;
-    if (!Conteo.confirmarDiferencia(inv, itemActual(), n)) return;
-    guardar();
-    avanzar();
   }
 
   function saltar() {
@@ -512,32 +659,363 @@
 
   function calcularEmpaque() {
     const it = itemActual();
-    if (!it.multiplicador) return;
-    const empaques = leerNumero($('campoEmpaques').value) || 0;
-    const sueltos = leerNumero($('campoSueltos').value) || 0;
-    $('campoConteo').value = Conteo.redondear(empaques * it.multiplicador.unidades + sueltos);
+    const lista = multsDe(it);
+    if (lista.length === 0) return;
+    let total = leerNumero($('campoSueltos').value) || 0;
+    lista.forEach((m, i) => {
+      const campo = document.querySelector('[data-empaque="' + i + '"]');
+      total += (campo ? leerNumero(campo.value) || 0 : 0) * m.unidades;
+    });
+    $('campoConteo').value = Conteo.redondear(total);
   }
 
   function irACaja() {
-    const r = Conteo.resumen(inv);
-    const sinCausa = r.faltan - r.conCausa;
-    const pregunta = esAud()
-      ? 'Te faltan ' + sinCausa + ' productos sin contar. En la siguiente pantalla tendrás que indicar por qué no se encontraron. ¿Continuar? Podrás regresar.'
-      : 'Te faltan ' + r.faltan + ' productos sin contar. ¿Ir a la revisión en caja de todos modos? Podrás regresar.';
-    if ((esAud() ? sinCausa : r.faltan) > 0 && !confirm(pregunta)) return;
+    if (!Conteo.todoRecorrido(inv)) return aviso('Todavía hay productos pendientes. Cuéntalos o toca "Saltar".');
     mostrarCaja();
   }
 
   async function salirDelInventario() {
-    if (!confirm('Saldrás de este inventario en este teléfono. Podrás retomarlo después entrando otra vez con tus datos. ¿Salir?')) return;
-    if (Conteo.hayPendientes(inv)) {
-      if (!navigator.onLine) return aviso('Tienes conteos sin subir. Conéctate a internet antes de salir para no perderlos.');
-      await sincronizarAhora();
-      if (inv && Conteo.hayPendientes(inv)) return aviso('No se pudieron subir todos los conteos. Intenta de nuevo en un momento.');
+    if (!inv) return;
+    if (Conteo.todoRecorrido(inv)) {
+      aviso('Ya contaste todo: no puedes salir sin enviar. Toca ✅ Terminar y enviar (o 🗑 Cancelar inventario).', 'aviso', 8);
+      return;
     }
-    Almacen.borrarInventario();
-    inv = null;
-    iniciarSinInventario();
+    if (!confirm('⚠ SALIR NO ENVÍA EL REPORTE.\n\n' +
+      'Solo pausa el inventario. Si no lo terminas, en 24 horas llega a los jefes como INCOMPLETO.\n\n' +
+      '¿Salir de todos modos?')) return;
+    if (!inv) return;
+    const restaurar = ocupado($('botonSalir'), 'Saliendo…');
+    try {
+      if (Conteo.hayPendientes(inv)) {
+        if (!navigator.onLine) return aviso('Tienes conteos sin subir. Conéctate a internet antes de salir para no perderlos.');
+        await sincronizarAhora();
+        if (!inv) return;
+        if (Conteo.hayPendientes(inv)) return aviso('No se pudieron subir todos los conteos. Intenta de nuevo en un momento.');
+      }
+      Almacen.borrarInventario();
+      inv = null;
+      iniciarSinInventario();
+    } finally {
+      restaurar();
+    }
+  }
+
+  /* ======================================================================
+     Menú ⋮: multiplicadores del producto en curso y pendientes por aprobar
+     ====================================================================== */
+
+  function abrirMenu() {
+    if (!inv) return;
+    const pend = $('botonMenuPendientes');
+    pend.classList.toggle('oculto', !inv.apruebaMult);
+    pend.textContent = '✅ Multiplicadores por aprobar' + (inv.multPendientes ? ' (' + inv.multPendientes + ')' : '');
+    abrirVentana('ventanaMenu');
+  }
+
+  function abrirMult() {
+    cerrarVentana('ventanaMenu');
+    const it = itemActual();
+    if (!(it.codigoNuevo || it.codigo)) return aviso('Este producto no tiene código: no se le puede poner multiplicador.');
+    $('productoMult').textContent = it.producto + ' · ' + (it.codigoNuevo || it.codigo);
+    pintarListaMult();
+    formMult(null);
+    abrirVentana('ventanaMult');
+  }
+
+  function pintarListaMult() {
+    const lista = multsDe(itemActual());
+    $('listaMult').innerHTML = lista.length === 0
+      ? '<p class="tenue">Este producto no tiene multiplicadores.</p>'
+      : lista.map((m) => '<div class="item-mult"><span><b>' + escapar(m.empaque) + '</b> de ' + num(m.unidades) +
+        (m.pendiente ? ' <span class="etiqueta etiqueta-pendiente">por aprobar</span>' : '') + '</span>' +
+        (m.id ? '<button class="boton-chico" data-cambiar="' + escapar(m.id) + '">Cambiar</button>' : '') + '</div>').join('');
+  }
+
+  /** Prepara el formulario para agregar uno nuevo (null) o cambiar uno existente. */
+  function formMult(m) {
+    ui.multCambio = m;
+    $('tituloFormMult').textContent = m ? '✏️ Cambiar ' + m.empaque + ' de ' + num(m.unidades) : '＋ Agregar';
+    $('campoMultEmpaque').value = m ? m.empaque : '';
+    $('campoMultUnidades').value = m ? m.unidades : '';
+    $('botonGuardarMult').textContent = m ? 'Guardar cambio' : 'Agregar';
+    $('botonCancelarCambioMult').classList.toggle('oculto', !m);
+    $('textoModoMult').textContent = inv.apruebaMult
+      ? 'Se guarda fijo al momento para las 3 sucursales.'
+      : 'Te sirve desde ya en este conteo. Queda por aprobar por un encargado.';
+    errorVentana('errorMult', '');
+  }
+
+  /** Aplica la lista nueva de multiplicadores a todos los productos con ese código. */
+  function aplicarMults(codigo, lista) {
+    inv.items.forEach((x) => {
+      if ((x.codigoNuevo || x.codigo) === codigo || x.codigo === codigo) {
+        x.multiplicadores = lista;
+        x.multiplicador = lista[0] || null;
+      }
+    });
+    try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio */ }
+  }
+
+  async function guardarMult() {
+    const empaque = $('campoMultEmpaque').value.trim();
+    const unidades = leerNumero($('campoMultUnidades').value);
+    if (!empaque) return errorVentana('errorMult', 'Escribe el empaque (ej. Caja).');
+    if (unidades === null || unidades <= 1) return errorVentana('errorMult', 'Escribe cuántas piezas trae (más de 1).');
+    if (!navigator.onLine) return errorVentana('errorMult', 'Necesitas internet para guardar el multiplicador.');
+    if (Servidor.enMantenimiento()) return errorVentana('errorMult', 'La app está en mantenimiento. Intenta al terminar.');
+    const restaurar = ocupado($('botonGuardarMult'), 'Guardando…');
+    try {
+      const r = await Servidor.llamar('multiplicador', {
+        token: inv.token, idFila: itemActual().idFila, empaque, unidades,
+        reemplaza: ui.multCambio ? ui.multCambio.id : ''
+      }, 60);
+      aplicarMults(r.codigo, r.multiplicadores);
+      pintarListaMult();
+      formMult(null);
+      pintarEmpaques(itemActual());
+      cerrarVentana('ventanaMult');
+      aviso(r.fijo ? 'Multiplicador guardado ✓' : 'Listo. Ya lo puedes usar; queda por aprobar.', 'exito', 4);
+    } catch (e) {
+      if (Servidor.ERRORES_FINALES.includes(e.codigo)) {
+        cerrarVentana('ventanaMult');
+        inventarioTerminado(e.message);
+      } else {
+        errorVentana('errorMult', e.message);
+      }
+    } finally {
+      restaurar();
+    }
+  }
+
+  async function abrirPendientes() {
+    cerrarVentana('ventanaMenu');
+    if (!navigator.onLine) return aviso('Necesitas internet para ver los multiplicadores por aprobar.');
+    $('listaPendientes').innerHTML = '<p class="tenue">Cargando…</p>';
+    errorVentana('errorPendientes', '');
+    abrirVentana('ventanaPendientes');
+    try {
+      const r = await Servidor.llamar('multPendientes', { token: inv.token }, 60);
+      pintarPendientes(r.pendientes);
+    } catch (e) {
+      $('listaPendientes').innerHTML = '';
+      errorVentana('errorPendientes', e.message);
+    }
+  }
+
+  function pintarPendientes(lista) {
+    inv.multPendientes = lista.length;
+    $('puntoMenu').classList.toggle('oculto', !(inv.apruebaMult && inv.multPendientes > 0));
+    $('listaPendientes').innerHTML = lista.length === 0
+      ? '<p class="tenue">✓ No hay nada por aprobar.</p>'
+      : lista.map((p) => '<div class="item-pendiente"><b>' + escapar(p.producto) + '</b>' +
+        '<div class="tenue chico">' + escapar(p.codigo) + '</div>' +
+        '<div style="margin-top:6px;font-size:16px">' + (p.antes ? '<s>' + escapar(p.antes) + '</s> → ' : '＋ ') +
+        '<b>' + escapar(p.empaque) + ' de ' + num(p.unidades) + '</b></div>' +
+        '<div class="tenue chico">' + escapar(p.por) + ' · ' + escapar(p.sucursal) + ' · ' + escapar(p.fecha) + '</div>' +
+        '<div class="dos-columnas"><button class="boton boton-exito" data-resolver="' + escapar(p.id) + '" data-aprobar="1">✓ Aprobar</button>' +
+        '<button class="boton boton-suave" data-resolver="' + escapar(p.id) + '" data-aprobar="0">✕ Rechazar</button></div></div>').join('');
+  }
+
+  async function resolverPendiente(id, aprobar, boton) {
+    if (!aprobar && !confirm('¿Rechazar este multiplicador?')) return;
+    const restaurar = ocupado(boton, aprobar ? 'Aprobando…' : 'Rechazando…');
+    try {
+      const r = await Servidor.llamar('resolverMult', { token: inv.token, id, aprobar }, 60);
+      if (r.codigo) {
+        aplicarMults(r.codigo, r.multiplicadores);
+        pintarEmpaques(itemActual());
+      }
+      pintarPendientes(r.pendientes);
+    } catch (e) {
+      errorVentana('errorPendientes', e.message);
+      restaurar();
+    }
+  }
+
+  /* ======================================================================
+     Cambiar PIN (pantalla de inicio)
+     ====================================================================== */
+
+  function abrirPin() {
+    const empleados = (ui.sucursal && ui.sucursal.empleados) || [];
+    if (empleados.length === 0) return aviso('No hay empleados registrados en esta sucursal.');
+    $('campoPinEmpleado').innerHTML = empleados.map((n) => '<option>' + escapar(n) + '</option>').join('');
+    if (ui.elegido && $('campoEmpleado').value) $('campoPinEmpleado').value = $('campoEmpleado').value;
+    ['campoPinActual', 'campoPinNuevo', 'campoPinNuevo2'].forEach((id) => { $(id).value = ''; });
+    errorVentana('errorPin', '');
+    abrirVentana('ventanaPin');
+  }
+
+  async function guardarPin() {
+    const empleado = $('campoPinEmpleado').value;
+    const actual = $('campoPinActual').value.trim();
+    const nuevo = $('campoPinNuevo').value.trim();
+    const nuevo2 = $('campoPinNuevo2').value.trim();
+    if (!actual) return errorVentana('errorPin', 'Escribe tu PIN actual.');
+    if (!/^\d{4}$/.test(nuevo)) return errorVentana('errorPin', 'El PIN nuevo debe tener 4 números.');
+    if (nuevo !== nuevo2) return errorVentana('errorPin', 'Los dos PIN nuevos no son iguales.');
+    if (nuevo === '0000' || nuevo === '1234') return errorVentana('errorPin', 'Ese PIN es muy fácil de adivinar. Elige otro.');
+    if (nuevo === actual) return errorVentana('errorPin', 'El PIN nuevo debe ser distinto al actual.');
+    if (!navigator.onLine) return errorVentana('errorPin', 'Necesitas internet para cambiar el PIN.');
+    const restaurar = ocupado($('botonGuardarPin'), 'Cambiando…');
+    try {
+      await Servidor.llamar('cambiarPin', { codigo: Almacen.codigoSucursal(), empleado, actual, nuevo }, 60);
+      cerrarVentana('ventanaPin');
+      aviso('PIN cambiado ✓ Usa el nuevo desde ahora.', 'exito', 6);
+    } catch (e) {
+      errorVentana('errorPin', e.message);
+    } finally {
+      restaurar();
+    }
+  }
+
+  /* ======================================================================
+     Cancelar inventario
+     ====================================================================== */
+
+  function abrirCancelar() {
+    if (!inv) return;
+    $('campoMotivoCancelar').value = '';
+    errorVentana('errorCancelar', '');
+    abrirVentana('ventanaCancelar');
+  }
+
+  async function cancelarInventario() {
+    if (!inv) return;
+    const motivo = $('campoMotivoCancelar').value.trim();
+    if (motivo.length < 5) return errorVentana('errorCancelar', 'Escribe por qué lo cancelas.');
+    if (!navigator.onLine) return errorVentana('errorCancelar', 'Necesitas internet para cancelar.');
+    if (Servidor.enMantenimiento()) return errorVentana('errorCancelar', 'La app está en mantenimiento. Intenta al terminar.');
+    const restaurar = ocupado($('botonConfirmarCancelar'), 'Cancelando…');
+    try {
+      await Servidor.llamar('cancelar', { token: inv.token, motivo }, 60);
+      cerrarVentana('ventanaCancelar');
+      Almacen.borrarInventario();
+      inv = null;
+      iniciarSinInventario();
+      aviso('Inventario cancelado. Se avisó a los jefes.', 'exito', 6);
+    } catch (e) {
+      if (Servidor.ERRORES_FINALES.includes(e.codigo)) {
+        cerrarVentana('ventanaCancelar');
+        inventarioTerminado(e.message);
+      } else {
+        errorVentana('errorCancelar', e.message);
+      }
+    } finally {
+      restaurar();
+    }
+  }
+
+  /* ======================================================================
+     Reportar producto dañado (sin inventario)
+     ====================================================================== */
+
+  function abrirDanado() {
+    ['campoCodigoDanado', 'campoProductoDanado', 'campoCantidadDanado', 'campoDetalleDanado', 'campoSinFoto'].forEach((id) => { $(id).value = ''; });
+    $('campoMotivoDanado').value = '';
+    $('campoFotoDanado').value = '';
+    ui.fotoDanado = '';
+    ui.sinFotoDanado = false;
+    $('vistaFotoDanado').classList.add('oculto');
+    $('etiquetaFotoDanado').textContent = '📷 Tomar foto';
+    $('bloqueSinFoto').classList.add('oculto');
+    $('botonSinFotoDanado').classList.remove('oculto');
+    $('bloqueNombreDanado').classList.toggle('oculto', !!inv);
+    if (!inv) $('campoPersonaDanado').value = localStorage.getItem('goinv.ultimoNombre') || '';
+    errorVentana('errorDanado', '');
+    abrirVentana('ventanaDanado');
+  }
+
+  /** Con el código escrito o escaneado, busca el nombre del producto. */
+  function buscarNombreDanado() {
+    const codigo = $('campoCodigoDanado').value.trim();
+    if (!codigo || $('campoProductoDanado').value.trim()) return;
+    let nombre = '';
+    if (inv) {
+      const i = Conteo.buscarPorCodigo(inv, codigo);
+      if (i >= 0) nombre = inv.items[i].producto;
+      else {
+        const d = Conteo.duenoDeCodigo(inv, codigo, null);
+        if (d) nombre = d.producto;
+      }
+    }
+    if (nombre) $('campoProductoDanado').value = nombre;
+  }
+
+  /** Reduce la foto (máx. 1024 px) para que pese poco y se envíe rápido. */
+  function leerFoto(archivo) {
+    return new Promise((resolver) => {
+      const lector = new FileReader();
+      lector.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const escala = Math.min(1, 1024 / Math.max(img.width, img.height));
+          const lienzo = document.createElement('canvas');
+          lienzo.width = Math.round(img.width * escala);
+          lienzo.height = Math.round(img.height * escala);
+          lienzo.getContext('2d').drawImage(img, 0, 0, lienzo.width, lienzo.height);
+          resolver(lienzo.toDataURL('image/jpeg', 0.6));
+        };
+        img.onerror = () => resolver('');
+        img.src = lector.result;
+      };
+      lector.onerror = () => resolver('');
+      lector.readAsDataURL(archivo);
+    });
+  }
+
+  async function fotoDanadoElegida() {
+    const archivo = $('campoFotoDanado').files[0];
+    if (!archivo) return;
+    ui.fotoDanado = await leerFoto(archivo);
+    if (!ui.fotoDanado) return errorVentana('errorDanado', 'No se pudo leer la foto. Intenta de nuevo.');
+    $('vistaFotoDanado').src = ui.fotoDanado;
+    $('vistaFotoDanado').classList.remove('oculto');
+    $('etiquetaFotoDanado').textContent = '📷 Tomar otra foto';
+    ui.sinFotoDanado = false;
+    $('bloqueSinFoto').classList.add('oculto');
+    errorVentana('errorDanado', '');
+  }
+
+  function sinFotoDanado() {
+    ui.sinFotoDanado = true;
+    $('bloqueSinFoto').classList.remove('oculto');
+    $('botonSinFotoDanado').classList.add('oculto');
+    $('campoSinFoto').focus();
+  }
+
+  async function enviarDanado() {
+    const persona = inv ? inv.empleado : $('campoPersonaDanado').value.trim();
+    const codigo = $('campoCodigoDanado').value.trim();
+    const producto = $('campoProductoDanado').value.trim();
+    const cantidad = leerNumero($('campoCantidadDanado').value);
+    const motivo = $('campoMotivoDanado').value;
+    const detalle = $('campoDetalleDanado').value.trim();
+    const sinFoto = $('campoSinFoto').value.trim();
+    let error = '';
+    if (!inv && persona.length < 3) error = 'Escribe tu nombre.';
+    else if (!codigo && !producto) error = 'Escanea el código o escribe el producto.';
+    else if (cantidad === null || cantidad <= 0) error = 'Escribe cuántas piezas están dañadas.';
+    else if (!motivo) error = 'Elige qué pasó.';
+    else if (motivo === 'Otro' && !detalle) error = 'Escribe qué pasó en "Detalle".';
+    else if (!ui.fotoDanado && !ui.sinFotoDanado) error = 'Toma una foto del producto (o toca "No puedo tomar foto").';
+    else if (!ui.fotoDanado && sinFoto.length < 3) error = 'Escribe por qué no hay foto.';
+    if (error) return errorVentana('errorDanado', error);
+    if (!inv) localStorage.setItem('goinv.ultimoNombre', persona);
+    cerrarVentana('ventanaDanado');
+    const r = await Reportes.agregarDanado({
+      persona,
+      codigoProducto: codigo,
+      producto,
+      cantidad,
+      motivo: motivo + (detalle ? ': ' + detalle : ''),
+      foto: ui.fotoDanado,
+      sinFoto: ui.fotoDanado ? '' : sinFoto,
+      inventario: inv ? inv.tipo + ' (' + inv.idSesion + ')' : ''
+    });
+    if (r.quedan === 0) aviso('Producto dañado reportado ✓', 'exito', 4);
+    else if (r.error) aviso('No se pudo enviar: ' + r.error.mensaje + ' Se reintentará solo.', 'error', 10);
+    else aviso('Guardado. Se enviará solo cuando haya internet.', 'exito', 5);
   }
 
   /* ======================================================================
@@ -577,13 +1055,14 @@
     const titulos = {
       IR: 'Ir a un producto',
       VERIFICAR: 'Verificar: ' + (inv ? itemActual().producto : ''),
-      N: 'Código del producto no listado'
+      N: 'Código del producto no listado',
+      DANADO: 'Código del producto dañado'
     };
     $('tituloEscaner').textContent = titulos[ui.modoEscaner];
     $('campoCodigoManual').value = '';
     $('botonFlash').classList.add('oculto');
     $('botonFlash').textContent = '🔦 Encender flash';
-    const sinCamara = inv && inv.sinCamara;
+    const sinCamara = inv && inv.sinCamara && ui.modoEscaner !== 'DANADO';
     $('visorCamara').classList.toggle('oculto', !!sinCamara);
     $('textoEscaner').textContent = sinCamara
       ? 'Este inventario se cuenta sin cámara: escribe el código completo.'
@@ -644,6 +1123,10 @@
   function codigoLeido(codigo) {
     if (ui.modoEscaner === 'VERIFICAR') verificarCodigo(codigo);
     else if (ui.modoEscaner === 'N') $('campoNCodigo').value = codigo;
+    else if (ui.modoEscaner === 'DANADO') {
+      $('campoCodigoDanado').value = codigo;
+      buscarNombreDanado();
+    }
     else irACodigo(codigo);
   }
 
@@ -765,7 +1248,7 @@
   function mostrarCaja() {
     inv.pantalla = 'caja';
     guardar();
-    barraSuperior('Revisión en caja', inv.tipo + ' · ' + inv.sucursal);
+    barraSuperior('Revisar y enviar', inv.tipo + ' · ' + inv.sucursal);
     $('textoHoraCarga').textContent = inv.horaCarga;
     mostrar('pantallaCaja');
     pintarCaja();
@@ -842,22 +1325,27 @@
   function pintarCaja() {
     const items = Conteo.itemsCaja(inv);
     $('listaCaja').innerHTML = items.length === 0
-      ? '<div class="alerta aviso-exito">Ningún producto tuvo diferencia. Ya puedes cerrar el inventario.</div>'
+      ? '<div class="alerta aviso-exito">✓ Todo cuadró. Ya puedes enviar.</div>'
       : items.map((it) => {
         const id = escapar(it.idFila);
         return '<div class="item-caja" id="caja-' + id + '">' +
           '<strong>' + escapar(it.producto) + '</strong>' +
-          '<div class="tenue chico" style="margin:4px 0 10px">Código: ' + escapar(it.codigo || '—') +
-          ' · Contaste: <b>' + num(it.conteoFinal) + '</b> · Al cargar el sistema decía: <b>' + num(it.existencia) + '</b></div>' +
-          '<label>¿Cuántos marca ahora el sistema?</label>' +
+          '<div class="codigo-pos"><svg data-barras="' + id + '"></svg><div class="tenue chico">' + escapar(codigoPos(it) || 'Sin código') + '</div></div>' +
+          '<div class="tenue chico" style="margin:4px 0 10px">Contaste <b>' + num(it.conteoFinal) + '</b> · Sistema al cargar <b>' +
+          num(it.existencia) + '</b>' + (it.revision === 'MOMENTO' ? ' · <b>ya revisado ✓</b>' : '') + '</div>' +
+          '<label>¿Cuánto marca BengalPOS ahora?</label>' +
           '<input type="number" inputmode="decimal" step="any" min="0" data-caja="sis" data-id="' + id + '" value="' +
           (it.sisFinal === null ? '' : it.sisFinal) + '">' +
-          '<label>Nota (obligatoria si marca más que al cargar)</label>' +
+          '<label>Nota (si marca más que antes)</label>' +
           '<input type="text" maxlength="200" data-caja="nota" data-id="' + id + '" value="' + escapar(it.nota) +
           '" placeholder="Ej. entró mercancía">' +
           '<div class="resultado-caja" id="res-' + id + '"></div></div>';
       }).join('');
-    items.forEach((it) => pintarResultadoCaja(it));
+    items.forEach((it) => {
+      const svg = document.querySelector('[data-barras="' + CSS.escape(it.idFila) + '"]');
+      if (svg) dibujarBarras(svg, it);
+      pintarResultadoCaja(it);
+    });
     actualizarBotonCerrar();
   }
 
@@ -870,11 +1358,7 @@
     if (mensajeError) {
       res.innerHTML = '<span style="color:var(--error)">' + escapar(mensajeError) + '</span>';
     } else if (listo) {
-      const c = Conteo.calcular(it);
-      const color = c.diferencia === 0 ? 'var(--exito)' : c.diferencia < 0 ? 'var(--error)' : 'var(--info)';
-      const texto = c.diferencia === 0 ? 'Cuadra ✓' : c.diferencia < 0 ? 'Faltan ' + num(-c.diferencia) : 'Sobran ' + num(c.diferencia);
-      const movimiento = c.vendidos >= 0 ? 'Se vendieron ' + num(c.vendidos) : 'Entraron ' + num(-c.vendidos);
-      res.innerHTML = movimiento + ' · Resultado: <span style="color:' + color + '">' + texto + '</span>';
+      res.innerHTML = textoResultado(it);
     } else {
       res.textContent = '';
     }
@@ -886,7 +1370,7 @@
     const sis = document.querySelector('[data-caja="sis"][data-id="' + idFila + '"]').value;
     const nota = document.querySelector('[data-caja="nota"][data-id="' + idFila + '"]').value;
     if (sis.trim() === '') return;
-    const r = Conteo.guardarCaja(inv, it, sis, nota);
+    const r = Conteo.guardarCaja(inv, it, sis, nota, it.revision === 'MOMENTO' && it.sisFinal !== null ? 'MOMENTO' : 'FINAL');
     if (r.ok) guardar();
     pintarResultadoCaja(it, r.ok ? null : r.mensaje);
     actualizarBotonCerrar();
@@ -898,7 +1382,7 @@
     let requisito = '';
     if (!navigator.onLine) requisito = 'Necesitas internet para cerrar el inventario.';
     else if (Servidor.enMantenimiento()) requisito = 'La app está en mantenimiento. Podrás cerrar cuando termine.';
-    else if (faltanCaja > 0) requisito = 'Falta revisar en caja ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
+    else if (faltanCaja > 0) requisito = 'Falta revisar en BengalPOS ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
     else if (faltanCausa > 0) requisito = 'Falta indicar por qué no se encontraron ' + faltanCausa + (faltanCausa === 1 ? ' producto.' : ' productos.');
     $('textoRequisitoCierre').textContent = requisito;
     $('botonCerrar').disabled = !navigator.onLine || Servidor.enMantenimiento();
@@ -908,7 +1392,7 @@
     if (!Conteo.cajaCompleta(inv)) {
       const pendiente = Conteo.itemsCaja(inv).find((it) => it.sisFinal === null || (it.sisFinal > it.existencia && !it.nota));
       if (pendiente) $('caja-' + pendiente.idFila).scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return aviso('Completa la revisión en caja de todos los productos de la lista.');
+      return aviso('Escribe cuánto marca BengalPOS en cada producto de la lista.');
     }
     if (!Conteo.listoParaCerrar(inv)) {
       const sinCausa = Conteo.itemsNoEncontrados(inv).find((it) => !Conteo.CAUSAS.includes(it.marca));
@@ -918,20 +1402,18 @@
     if (!navigator.onLine) return aviso('Necesitas internet para cerrar el inventario.');
 
     const r = Conteo.resumen(inv);
-    const pregunta = esAud()
-      ? '¿Cerrar este departamento de la auditoría? Se generará el PDF y una hoja para que los jefes corrijan, ' +
-        'se guardarán en la carpeta de auditoría y se enviarán a los jefes. Ya no podrás modificarlo.'
-      : (r.faltan > 0 ? 'Quedan ' + r.faltan + ' productos SIN CONTAR y aparecerán así en el reporte.\n\n' : '') +
-        '¿Cerrar el inventario? Se generará el PDF, se guardará en Drive y se enviará a los jefes. Ya no podrás modificarlo.';
+    const sinContar = esAud() ? 0 : r.faltan;
+    const pregunta = (sinContar > 0 ? '⚠ ' + sinContar + ' productos saltados quedarán SIN CONTAR en el reporte.\n\n' : '') +
+      '¿Enviar el reporte a los jefes? Ya no podrás cambiarlo.';
     if (!confirm(pregunta)) return;
 
-    const restaurar = ocupado($('botonCerrar'), 'Generando reporte…');
+    const restaurar = ocupado($('botonCerrar'), 'Enviando…');
     const enviado = Conteo.paquete(inv);
     try {
       const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, sinCamara: !!inv.sinCamara }, 120);
       Almacen.borrarInventario();
       inv = null;
-      $('textoResultadoCierre').innerHTML = 'El reporte <b>' + escapar(res.nombrePdf) + '</b> se guardó en Drive.<br><br>' + escapar(res.correo);
+      $('textoResultadoCierre').innerHTML = '📄 <b>' + escapar(res.nombrePdf) + '</b><br><br>📧 ' + escapar(res.correo);
       barraSuperior('GoInventory', 'Inventario cerrado');
       mostrar('pantallaListo');
     } catch (e) {
@@ -949,8 +1431,7 @@
   function abrirAyuda() {
     const a = AYUDA[ui.pantalla] || AYUDA.pantallaSucursal;
     $('tituloAyuda').textContent = a.titulo;
-    $('contenidoAyuda').innerHTML = a.html + '<hr><p class="chico"><b>¿Algo falló o tienes una idea?</b> ' +
-      'Toca el botón <b>!</b> de arriba para reportarlo. Se manda con una imagen de la pantalla.</p>';
+    $('contenidoAyuda').innerHTML = a.html + '<p class="chico tenue" style="margin-top:14px">¿Algo falló? Toca <b>!</b> arriba.</p>';
     $('textoVersion').textContent = 'GoInventory ' + VERSION_APP;
     $('ventanaAyuda').classList.remove('oculto');
   }
@@ -1014,7 +1495,13 @@
   /** Muestra la sucursal o su lista de inventarios; luego, si se indica, un aviso. */
   async function iniciarSinInventario(mensaje) {
     const codigo = Almacen.codigoSucursal();
-    if (codigo) await conectar(codigo, true); else mostrarSucursal();
+    // Se sale de la pantalla de conteo DE INMEDIATO: mientras se conecta, sus
+    // botones ya no deben poder tocarse (el inventario ya no está).
+    mostrarSucursal();
+    if (codigo) {
+      $('campoCodigo').value = codigo;
+      await conectar(codigo, true);
+    }
     if (mensaje) aviso(mensaje);
   }
 
@@ -1058,12 +1545,49 @@
     // Conteo
     $('botonGuardar').onclick = guardarConteo;
     $('campoConteo').onkeydown = (e) => { if (e.key === 'Enter') guardarConteo(); };
-    $('botonConfirmar').onclick = confirmarDiferencia;
+    $('botonSisMomento').onclick = guardarSisMomento;
+    $('botonRevisarFinal').onclick = revisarAlFinal;
+    $('campoSisMomento').onkeydown = (e) => { if (e.key === 'Enter') guardarSisMomento(); };
+    $('campoSisMomento').oninput = () => {
+      const v = leerNumero($('campoSisMomento').value);
+      const it = itemActual();
+      errorVentana('errorSisMomento', '');
+      if (v !== null && v > it.existencia) $('bloqueNotaMomento').classList.remove('oculto');
+    };
+    $('botonMostrarDanados').onclick = () => {
+      $('bloqueDanados').classList.remove('oculto');
+      $('botonMostrarDanados').classList.add('oculto');
+      $('campoDanados').focus();
+    };
+    $('botonCancelarInv').onclick = abrirCancelar;
+    $('botonCancelarInv2').onclick = abrirCancelar;
+    $('botonConfirmarCancelar').onclick = cancelarInventario;
+    $('botonDanado').onclick = abrirDanado;
+    $('botonEscanearDanado').onclick = () => abrirEscaner('DANADO');
+    $('campoCodigoDanado').onchange = buscarNombreDanado;
+    $('campoFotoDanado').onchange = fotoDanadoElegida;
+    $('botonSinFotoDanado').onclick = sinFotoDanado;
+    $('botonEnviarDanado').onclick = enviarDanado;
     $('botonSaltar').onclick = saltar;
     $('botonAnterior').onclick = () => irA(Math.max(0, inv.indice - 1));
     $('botonSiguiente').onclick = () => irA(Math.min(inv.items.length - 1, inv.indice + 1));
-    $('campoEmpaques').oninput = calcularEmpaque;
+    $('camposEmpaque').oninput = calcularEmpaque;
     $('campoSueltos').oninput = calcularEmpaque;
+    $('botonMenu').onclick = abrirMenu;
+    $('botonMenuMult').onclick = abrirMult;
+    $('botonMenuPendientes').onclick = abrirPendientes;
+    $('botonGuardarMult').onclick = guardarMult;
+    $('botonCancelarCambioMult').onclick = () => formMult(null);
+    $('listaMult').onclick = (e) => {
+      const b = e.target.closest('[data-cambiar]');
+      if (b) formMult(multsDe(itemActual()).find((m) => m.id === b.dataset.cambiar) || null);
+    };
+    $('listaPendientes').onclick = (e) => {
+      const b = e.target.closest('[data-resolver]');
+      if (b) resolverPendiente(b.dataset.resolver, b.dataset.aprobar === '1', b);
+    };
+    $('botonCambiarPin').onclick = abrirPin;
+    $('botonGuardarPin').onclick = guardarPin;
     $('botonIrCaja').onclick = irACaja;
     $('botonSalir').onclick = salirDelInventario;
 
@@ -1177,6 +1701,10 @@
     if (!inv) return iniciarSinInventario();
     if (caducado(inv)) {
       return inventarioTerminado(textoCaducado(inv));
+    }
+    if (conteoTerminado()) {
+      setTimeout(() => aviso('Ya contaste todo, pero el inventario de ' + inv.tipo + ' NO se ha enviado. ' +
+        'Toca ✅ Terminar y enviar → 📤 Enviar reporte.', 'aviso', 12), 300);
     }
     if (necesitaBloqueo()) return mostrarBloqueo();
     retomar();

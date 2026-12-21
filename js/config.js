@@ -8,4 +8,4 @@
 const API_URL = 'https://script.google.com/macros/s/AKfycbyRt0e-4qIwHD8JFrrTb6IPWl21BCV8IcNVQ053oKZwCVTPZ_RUXOvxmbQdGXES17yn1A/exec';
 
 /** Versión de la app (cámbiala junto con VERSION en sw.js al actualizar). */
-const VERSION_APP = '2.3.0';
+const VERSION_APP = '2.5.0';
