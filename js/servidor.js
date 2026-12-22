@@ -79,7 +79,8 @@ const Servidor = (() => {
     sincronizando = (async () => {
       const enviado = Conteo.paquete(inv);
       try {
-        await llamar('sincronizar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, sinCamara: !!inv.sinCamara });
+        await llamar('sincronizar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, fichas: enviado.fichas,
+          sinCamara: !!inv.sinCamara });
         // Se vuelve a leer: pudo haber más conteos mientras se subía.
         const actual = Almacen.inventario();
         if (actual && actual.idSesion === inv.idSesion) {

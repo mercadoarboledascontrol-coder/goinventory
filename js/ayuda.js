@@ -28,7 +28,8 @@ const AYUDA = (() => {
         ['▶️', 'Toca <b>Empezar a contar</b>.'],
         ['🩹', '¿Producto roto? <b>Reportar producto dañado</b>.'],
         ['🔑', '¿Cambiar tu PIN? <b>Cambiar mi PIN</b>.']
-      ]) + nota('⏰ Cada inventario dura 24 horas (auditoría: 48).')
+      ]) + nota('⏰ Cada inventario dura 24 horas (auditoría: 48).<br>' +
+        '🔄 <b>Cíclico</b>: una categoría extra del día. Si dice <b>opcional</b>, cuéntala si te da tiempo.')
     },
     pantallaBloqueo: {
       titulo: 'Continuar',
@@ -45,10 +46,21 @@ const AYUDA = (() => {
         ['💾', 'Toca <b>Guardar y siguiente</b>.'],
         ['⚠️', 'Si <b>no cuadra</b>: cuenta otra vez.<br>Luego escanea el código de la pantalla en <b>BengalPOS</b> y escribe cuánto marca.'],
         ['🩹', '¿Piezas rotas? <b>＋ Hay piezas dañadas</b> (van incluidas en el total).'],
+        ['🏷️', 'Auditoría: revisa la <b>ficha</b> (marca, tipo, variante, tamaño). Si algo no tiene, elige <b>No aplica</b>; si no está en la lista, <b>Otro / Revisar</b>.'],
         ['⋮', 'Menú: agrega o cambia el <b>multiplicador</b> (caja, paquete…).'],
+        ['📋', 'Auditoría: los de <b>existencia 0</b> van al final, en una lista: <b>Sí está</b>, <b>No hay</b> o <b>Descontinuado</b>.'],
         ['✅', 'Al final aparece <b>Terminar y enviar</b>.']
       ]) + nota('Sin código: <b>No tiene código</b>. ' +
         'Para después: <b>Saltar</b>. Poca luz: <b>🔦 flash</b>.')
+    },
+    pantallaCeros: {
+      titulo: 'Existencia 0',
+      html: pasos([
+        ['🔍', 'Busca cada producto en la tienda.'],
+        ['✓', '¿Está? Toca <b>Sí está</b> y cuéntalo.'],
+        ['🚫', '¿No está? <b>No hay</b>.'],
+        ['🗑', '¿Ya no se vende? <b>Descontinuado</b>.']
+      ]) + nota('Los jefes ven esta lista aparte en el reporte.')
     },
     pantallaCaja: {
       titulo: 'Revisar y enviar',

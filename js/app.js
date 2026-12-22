@@ -248,6 +248,8 @@
         (i.idSesion === ui.elegido ? ' elegido' : '') + '" data-id="' + escapar(i.idSesion) + '">' +
         '<strong>' + escapar(i.tipo) + '</strong>' +
         (i.modo === 'AUDITORIA' ? '<span class="etiqueta etiqueta-auditoria">AUDITORÍA</span><br>' : '') +
+        (i.ciclico === 'OBLIGATORIO' ? '<span class="etiqueta-ciclico">🔄 Cíclico · obligatorio</span><br>' : '') +
+        (i.ciclico === 'OPCIONAL' ? '<span class="etiqueta-ciclico">🔄 Cíclico · opcional</span><br>' : '') +
         '📦 ' + i.totalProductos + ' productos · ⏰ vence ' + escapar(i.vence) + '<br>' +
         (i.empleado
           ? '<span class="etiqueta etiqueta-saltado">Lo cuenta: ' + escapar(i.empleado) + '</span>'
@@ -368,7 +370,9 @@
 
   /** Vuelve a la pantalla donde se quedó el inventario en curso. */
   function retomar() {
-    if (inv.pantalla === 'caja') mostrarCaja(); else mostrarConteo();
+    if (inv.pantalla === 'caja') mostrarCaja();
+    else if (inv.pantalla === 'ceros') mostrarCeros();
+    else mostrarConteo();
     sincronizarAhora();
   }
 
@@ -396,6 +400,10 @@
     // "Terminar y enviar" solo aparece cuando ya no queda ningún producto pendiente.
     const recorrido = Conteo.todoRecorrido(inv);
     $('botonIrCaja').classList.toggle('oculto', !recorrido);
+    // Auditoría: ya se contó todo lo que tiene existencia y faltan los de existencia 0.
+    const faltanCeros = !recorrido && Conteo.soloQuedanCeros(inv) ? Conteo.cerosPendientes(inv) : 0;
+    $('botonIrCeros').classList.toggle('oculto', !faltanCeros);
+    if (faltanCeros) $('botonIrCeros').textContent = '📋 Revisar los de existencia 0 (' + faltanCeros + ')';
     const pendientes = r.faltan - r.conCausa - inv.items.filter((x) => !x.nuevo && x.estado === Conteo.ESTADO.SALTADO &&
       !Conteo.CAUSAS.includes(x.marca)).length;
     $('textoFaltanTerminar').textContent = recorrido ? ''
@@ -478,6 +486,179 @@
     const siguiente = inv.items[inv.indice + 1];
     $('nombreAnterior').textContent = anterior ? anterior.producto : '';
     $('nombreSiguiente').textContent = siguiente ? siguiente.producto : '';
+    pintarFicha(it, listo && !anulado);
+  }
+
+  /* ---------- 2.6: ficha del producto (auditoría) ---------- */
+
+  const fichaActiva = () => esAud() && inv.fichas && inv.fichas.catalogo;
+
+  function asegurarFicha(it) {
+    if (it.ficha) return it.ficha;
+    const delServidor = inv.fichas.items && inv.fichas.items[it.idFila] && inv.fichas.items[it.idFila].ficha;
+    if (delServidor) {
+      const f = delServidor;
+      it.ficha = { marca: f.marca, tipo: f.tipo, variante: f.variante, tamano: f.tamano, unidad: f.unidad, incluirTipo: !!f.incluirTipo };
+    } else {
+      it.ficha = Ficha.prellenar(it.producto, inv.fichas.catalogo);
+    }
+    return it.ficha;
+  }
+
+  function opcion(valor, texto) {
+    const o = document.createElement('option');
+    o.value = valor;
+    o.textContent = texto === undefined ? valor : texto;
+    return o;
+  }
+
+  function llenarSelectMarcas(valor) {
+    const sel = $('campoMarca');
+    sel.innerHTML = '';
+    sel.appendChild(opcion('', '— Elige la marca —'));
+    sel.appendChild(opcion(Ficha.NO_APLICA, 'No aplica (no tiene marca)'));
+    sel.appendChild(opcion(Ficha.OTRO));
+    inv.fichas.catalogo.marcas.filter((m) => m !== Ficha.NO_APLICA && m !== Ficha.OTRO).forEach((m) => sel.appendChild(opcion(m)));
+    sel.value = valor || '';
+  }
+
+  function llenarSelectTipos(valor) {
+    const sel = $('campoTipo');
+    sel.innerHTML = '';
+    sel.appendChild(opcion('', '— Elige el tipo —'));
+    sel.appendChild(opcion(Ficha.NO_APLICA));
+    const cat = inv.fichas.catalogo;
+    cat.categorias.forEach((c) => {
+      const tipos = cat.tipos.filter((t) => t.categoria === c.codigo).map((t) => t.tipo).sort((a, b) => a.localeCompare(b, 'es'));
+      if (!tipos.length) return;
+      const g = document.createElement('optgroup');
+      g.label = c.codigo + ' ' + c.nombre;
+      tipos.forEach((t) => g.appendChild(opcion(t)));
+      sel.appendChild(g);
+    });
+    sel.value = valor || '';
+  }
+
+  function pintarFicha(it, visible) {
+    const mostrarla = !!(visible && fichaActiva());
+    $('bloqueFicha').classList.toggle('oculto', !mostrarla);
+    if (!mostrarla) return;
+    const f = asegurarFicha(it);
+    llenarSelectMarcas(f.marca);
+    llenarSelectTipos(f.tipo);
+    const unidad = $('campoUnidad');
+    if (!unidad.options.length) {
+      unidad.appendChild(opcion('', 'Unidad'));
+      Ficha.UNIDADES.forEach((u) => unidad.appendChild(opcion(u)));
+      unidad.appendChild(opcion(Ficha.NO_APLICA));
+    }
+    const sinTamano = f.tamano === Ficha.NO_APLICA;
+    unidad.value = sinTamano ? Ficha.NO_APLICA : (f.unidad || '');
+    $('campoTamano').value = sinTamano ? '' : (f.tamano || '');
+    $('campoTamano').disabled = sinTamano;
+    $('campoVariante').value = f.variante || '';
+    $('campoIncluirTipo').checked = !!f.incluirTipo;
+    const permiso = !!inv.apruebaMult;
+    if (f.marcaSugerida && permiso) $('campoNuevaMarca').value = f.marcaSugerida;
+    pintarMarcaSugerida(f);
+    $('botonNuevaMarca').classList.toggle('oculto', !permiso);
+    $('botonNuevoTipo').classList.toggle('oculto', !permiso);
+    if (!permiso) {
+      $('filaNuevaMarca').classList.add('oculto');
+      $('filaNuevoTipo').classList.add('oculto');
+    }
+    pintarVistaFicha(f);
+  }
+
+  /** "En el nombre dice «Lala»": mientras no haya marca (o, con permiso, mientras quede para revisar). */
+  function pintarMarcaSugerida(f) {
+    const permiso = !!inv.apruebaMult;
+    const ver = !!f.marcaSugerida && (!f.marca || (permiso && f.marca === Ficha.OTRO));
+    $('textoMarcaSugerida').classList.toggle('oculto', !ver);
+    if (ver) {
+      $('textoMarcaSugerida').textContent = 'En el nombre dice «' + f.marcaSugerida + '». ' + (permiso
+        ? 'Si es la marca y no está en la lista, toca ＋ Nueva.' : 'Si no está en la lista, elige "Otro / Revisar".');
+    }
+  }
+
+  function pintarVistaFicha(f) {
+    const marcaUtil = f.marca && f.marca !== Ficha.NO_APLICA && f.marca !== Ficha.OTRO;
+    const tipoUtil = f.tipo && f.tipo !== Ficha.NO_APLICA && f.tipo !== Ficha.OTRO;
+    $('filaIncluirTipo').classList.toggle('oculto', !(marcaUtil && tipoUtil));
+    const nombre = Ficha.nombre(f);
+    $('textoNombreFicha').textContent = nombre || '—';
+    const c = f.tipo ? Ficha.categoriaDe(f.tipo, inv.fichas.catalogo, inv.tipo) : null;
+    $('textoCategoriaFicha').textContent = c ? 'Categoría: ' + c.codigo + ' ' + c.nombre : '';
+    const revisar = f.marca === Ficha.OTRO || f.tipo === Ficha.OTRO;
+    if (revisar) $('textoCategoriaFicha').textContent += (c ? ' · ' : '') + 'quedará para revisar';
+  }
+
+  /** Lee los campos de la ficha al producto actual. */
+  function leerFicha() {
+    const it = itemActual();
+    if (!fichaActiva() || !it.ficha) return;
+    const f = it.ficha;
+    f.marca = $('campoMarca').value;
+    pintarMarcaSugerida(f);
+    f.tipo = $('campoTipo').value;
+    f.variante = $('campoVariante').value.trim();
+    if ($('campoUnidad').value === Ficha.NO_APLICA) {
+      f.tamano = Ficha.NO_APLICA;
+      f.unidad = '';
+    } else {
+      f.tamano = Ficha.numeroTamano($('campoTamano').value);
+      f.unidad = $('campoUnidad').value;
+    }
+    f.incluirTipo = $('campoIncluirTipo').checked;
+    $('campoTamano').disabled = f.tamano === Ficha.NO_APLICA;
+    pintarVistaFicha(f);
+    // Si ya se había guardado, el cambio se vuelve a mandar al servidor.
+    if (it.fichaGuardada && !Ficha.falta(f)) Conteo.marcarCambio(inv, it);
+    guardar();
+  }
+
+  function agregarMarcaNueva() {
+    const m = Ficha.agregarMarca(inv.fichas.catalogo, $('campoNuevaMarca').value);
+    if (!m) return aviso('Escribe la marca nueva.');
+    $('campoNuevaMarca').value = '';
+    $('filaNuevaMarca').classList.add('oculto');
+    llenarSelectMarcas(m);
+    leerFicha();
+  }
+
+  function agregarTipoNuevo() {
+    if (!$('campoCategoriaTipo').value) return aviso('Elige la categoría del tipo nuevo.');
+    const t = Ficha.agregarTipo(inv.fichas.catalogo, $('campoNuevoTipo').value, $('campoCategoriaTipo').value);
+    if (!t) return aviso('Escribe el tipo nuevo.');
+    $('campoNuevoTipo').value = '';
+    $('filaNuevoTipo').classList.add('oculto');
+    llenarSelectTipos(t);
+    leerFicha();
+  }
+
+  function abrirNuevoTipo() {
+    const sel = $('campoCategoriaTipo');
+    sel.innerHTML = '';
+    sel.appendChild(opcion('', '¿De qué categoría?'));
+    inv.fichas.catalogo.categorias.forEach((c) => sel.appendChild(opcion(c.codigo, c.codigo + ' ' + c.nombre)));
+    $('filaNuevoTipo').classList.toggle('oculto');
+    $('campoNuevoTipo').focus();
+  }
+
+  /** Antes de guardar el conteo: la ficha debe estar completa. */
+  function fichaLista() {
+    const it = itemActual();
+    if (!fichaActiva() || it.marca === Conteo.MARCA.N_ANULADO) return true;
+    asegurarFicha(it);
+    leerFicha();
+    const falta = Ficha.falta(it.ficha);
+    if (falta) {
+      aviso('Ficha del producto: ' + falta);
+      $('bloqueFicha').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return false;
+    }
+    it.fichaGuardada = true;
+    return true;
   }
 
   /** Tarjeta "No cuadra": números, código de barras para BengalPOS y lo que marca ahora. */
@@ -610,6 +791,9 @@
       if (Conteo.todoRecorrido(inv)) {
         mostrarCaja();
         aviso('¡Contaste todo! Ahora revisa y envía.', 'exito', 4);
+      } else if (Conteo.soloQuedanCeros(inv) && Conteo.cerosPendientes(inv) > 0) {
+        mostrarCeros();
+        aviso('Listo lo que tiene existencia. Ahora revisa los de existencia 0.', 'exito', 5);
       } else {
         pintarConteo();
       }
@@ -634,6 +818,7 @@
     const n = cantidadEscrita();
     if (n === null) return;
     if (!Conteo.verificado(itemActual())) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    if (!fichaLista()) return;
     if (!guardarDanadosActual(n)) return;
     const res = Conteo.guardarConteo(inv, itemActual(), n);
     if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
@@ -1241,6 +1426,60 @@
     pintarConteo();
   }
 
+  /* ---------- 2.6: auditoría, productos con existencia 0 ---------- */
+
+  function mostrarCeros() {
+    inv.pantalla = 'ceros';
+    guardar();
+    barraSuperior('Existencia 0', inv.tipo + ' · ' + inv.sucursal);
+    mostrar('pantallaCeros');
+    pintarCeros();
+  }
+
+  function pintarCeros() {
+    const items = Conteo.itemsCero(inv);
+    const faltan = Conteo.cerosPendientes(inv);
+    $('textoCerosFaltan').innerHTML = faltan
+      ? '<b>' + faltan + '</b> de ' + items.length + ' por revisar.'
+      : '✓ Todos revisados.';
+    $('botonCerosListo').classList.toggle('oculto', faltan > 0);
+    $('listaCeros').innerHTML = items.length === 0
+      ? '<div class="alerta aviso-exito">✓ No quedan productos de existencia 0 sin contar.</div>'
+      : items.map((it) => {
+        const id = escapar(it.idFila);
+        const marcado = Conteo.CAUSAS.includes(it.marca);
+        return '<div class="item-cero' + (marcado ? ' listo' : '') + '">' +
+          '<strong>' + escapar(it.producto) + '</strong>' +
+          '<div class="tenue chico">Código: ' + escapar(it.codigo || '—') + '</div>' +
+          (marcado
+            ? '<div class="marcado"><span>' + escapar(TEXTO_CAUSA[it.marca]) + '</span>' +
+              '<button class="boton-enlace" data-cero="cambiar" data-id="' + id + '">Cambiar</button></div>'
+            : '<div class="botones-cero">' +
+              '<button class="si" data-cero="contar" data-id="' + id + '">✓ Sí está</button>' +
+              '<button data-cero="SIN_EXISTENCIA" data-id="' + id + '">No hay</button>' +
+              '<button data-cero="D" data-id="' + id + '">Descontinuado</button></div>');
+      }).join('');
+  }
+
+  function clicCeros(e) {
+    const b = e.target.closest('[data-cero]');
+    if (!b) return;
+    const it = inv.items.find((x) => x.idFila === b.dataset.id);
+    if (!it) return;
+    const accion = b.dataset.cero;
+    if (accion === 'contar') {
+      if (it.marca) Conteo.asignarCausa(inv, it, '', '');
+      guardar();
+      irA(inv.items.indexOf(it));
+      mostrarConteo();
+      return;
+    }
+    const r = Conteo.asignarCausa(inv, it, accion === 'cambiar' ? '' : accion, '');
+    if (!r.ok) return aviso(r.mensaje);
+    guardar();
+    pintarCeros();
+  }
+
   /* ======================================================================
      5. Revisión en caja y cierre
      ====================================================================== */
@@ -1410,7 +1649,8 @@
     const restaurar = ocupado($('botonCerrar'), 'Enviando…');
     const enviado = Conteo.paquete(inv);
     try {
-      const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, sinCamara: !!inv.sinCamara }, 120);
+      const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, fichas: enviado.fichas,
+        sinCamara: !!inv.sinCamara }, 120);
       Almacen.borrarInventario();
       inv = null;
       $('textoResultadoCierre').innerHTML = '📄 <b>' + escapar(res.nombrePdf) + '</b><br><br>📧 ' + escapar(res.correo);
@@ -1544,6 +1784,13 @@
 
     // Conteo
     $('botonGuardar').onclick = guardarConteo;
+    ['campoMarca', 'campoTipo', 'campoUnidad', 'campoIncluirTipo'].forEach((id) => { $(id).onchange = leerFicha; });
+    ['campoVariante', 'campoTamano'].forEach((id) => { $(id).oninput = leerFicha; });
+    $('botonVarianteNA').onclick = () => { $('campoVariante').value = Ficha.NO_APLICA; leerFicha(); };
+    $('botonNuevaMarca').onclick = () => { $('filaNuevaMarca').classList.toggle('oculto'); $('campoNuevaMarca').focus(); };
+    $('botonAgregarMarca').onclick = agregarMarcaNueva;
+    $('botonNuevoTipo').onclick = abrirNuevoTipo;
+    $('botonAgregarTipo').onclick = agregarTipoNuevo;
     $('campoConteo').onkeydown = (e) => { if (e.key === 'Enter') guardarConteo(); };
     $('botonSisMomento').onclick = guardarSisMomento;
     $('botonRevisarFinal').onclick = revisarAlFinal;
@@ -1589,6 +1836,12 @@
     $('botonCambiarPin').onclick = abrirPin;
     $('botonGuardarPin').onclick = guardarPin;
     $('botonIrCaja').onclick = irACaja;
+    $('botonIrCeros').onclick = mostrarCeros;
+    $('listaCeros').addEventListener('click', clicCeros);
+    $('botonCerosVolver').onclick = mostrarConteo;
+    $('botonCerosListo').onclick = () => {
+      if (Conteo.todoRecorrido(inv)) mostrarCaja(); else avanzar();
+    };
     $('botonSalir').onclick = salirDelInventario;
 
     // Buscar

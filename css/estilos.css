@@ -249,3 +249,24 @@ textarea {
 .item-pendiente .dos-columnas { margin-top: 8px; }
 .item-pendiente .boton { min-height: 44px; margin: 0; }
 
+
+/* 2.6: ficha del producto */
+.caja-ficha { background: #eef6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 10px; margin-bottom: 12px; }
+.ficha-titulo { font-weight: 800; margin-bottom: 2px; }
+.ficha-nombre { background: #fff; border-radius: 10px; padding: 8px; margin: 8px 0; word-break: break-word; }
+.ficha-nombre b { display: block; font-size: 17px; }
+.fila-ficha { display: flex; gap: 6px; align-items: stretch; margin-bottom: 6px; }
+.fila-ficha > select, .fila-ficha > input { flex: 1; min-width: 0; margin-bottom: 0; }
+.boton-mini { flex: none; border: 1px solid #93c5fd; background: #fff; color: #1d4ed8; border-radius: 10px; padding: 0 10px; font-weight: 700; font-size: 14px; }
+.casilla { display: flex; gap: 8px; align-items: center; font-weight: 400; margin: 4px 0 8px; }
+.casilla input { width: auto; margin: 0; }
+.etiqueta-ciclico { display: inline-block; font-size: 12px; font-weight: 700; color: #6d28d9; background: #ede9fe; border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+
+/* 2.6: lista de existencia 0 */
+.item-cero { border-top: 1px solid var(--borde, #e5e7eb); padding: 10px 0; }
+.item-cero:first-child { border-top: 0; }
+.item-cero .botones-cero { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 6px; }
+.item-cero .botones-cero button { border: 1px solid #cbd5e1; background: #fff; border-radius: 10px; padding: 8px 4px; font-size: 13px; font-weight: 700; }
+.item-cero .botones-cero .si { border-color: #86efac; color: #15803d; }
+.item-cero.listo { opacity: .75; }
+.item-cero .marcado { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; font-weight: 700; color: #b45309; }

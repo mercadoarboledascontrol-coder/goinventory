@@ -403,12 +403,38 @@ const Conteo = (() => {
   }
 
   /** Índice del siguiente producto sin contar (pendiente o saltado), dando la vuelta. */
+  /**
+   * Auditoría (2.6): producto con existencia 0 (o menos) en el sistema. Van al final y se
+   * revisan en su propia lista ("Sí está → contar", "No hay existencia" o "Descontinuado").
+   */
+  function esCero(inv, it) {
+    return esAuditoria(inv) && !it.nuevo && !(Number(it.existencia) > 0);
+  }
+
+  /** Productos de existencia 0 que no se han contado (con o sin causa marcada). */
+  function itemsCero(inv) {
+    return inv.items.filter((it) => esCero(inv, it) && (it.estado === ESTADO.PENDIENTE || it.estado === ESTADO.SALTADO));
+  }
+
+  /** De esos, los que todavía no tienen causa. */
+  function cerosPendientes(inv) {
+    return itemsCero(inv).filter((it) => !CAUSAS.includes(it.marca)).length;
+  }
+
+  /**
+   * true si ya no queda ningún producto CON existencia sin pasar (los saltados no cuentan:
+   * se resuelven al final). Puede haber de existencia 0.
+   */
+  function soloQuedanCeros(inv) {
+    return !inv.items.some((it) => !it.nuevo && !esCero(inv, it) && !CAUSAS.includes(it.marca) && it.estado === ESTADO.PENDIENTE);
+  }
+
   function siguientePorContar(inv, desde) {
     const n = inv.items.length;
     for (let paso = 1; paso <= n; paso++) {
       const i = (desde + paso) % n;
       const it = inv.items[i];
-      if (it.nuevo || CAUSAS.includes(it.marca)) continue;
+      if (it.nuevo || CAUSAS.includes(it.marca) || esCero(inv, it)) continue;
       if (it.estado === ESTADO.PENDIENTE || it.estado === ESTADO.SALTADO) return i;
     }
     return -1;
@@ -486,7 +512,12 @@ const Conteo = (() => {
         if (it.nuevo) l.nuevo = { producto: it.producto, codigo: it.codigo };
         return l;
       }),
-      eventos: inv.eventos.slice()
+      eventos: inv.eventos.slice(),
+      // 2.6: ficha (marca, tipo, variante, tamaño) de los productos que se mandan, solo en auditoría.
+      fichas: inv.fichas && typeof Ficha !== 'undefined'
+        ? Object.keys(inv.pendientes).filter((id) => porId[id] && porId[id].ficha && porId[id].fichaGuardada &&
+          porId[id].marca !== MARCA.N_ANULADO).map((id) => Ficha.paraServidor(porId[id], inv.fichas.catalogo))
+        : []
     };
   }
 
@@ -505,10 +536,11 @@ const Conteo = (() => {
   return {
     ESTADO, VERIF, MARCA, CAUSAS, MARGEN, redondear, cuadra, guardarDanados, todoRecorrido, preparar, calcular, guardarConteo, confirmarDiferencia, saltar, guardarCaja,
     resumen, siguientePorContar, buscarPorCodigo, filtrar, itemsCaja, cajaCompleta,
-    hayPendientes, paquete, confirmarEnviado,
+    hayPendientes, paquete, confirmarEnviado, marcarCambio,
     esAuditoria, verificado, compararCodigo, duenoDeCodigo, marcarVerificado, marcarSinCodigo, corregirCodigo,
     registrarCodigoDeOtro, reportarNoListado, agregarNoListado, anularNoListado, asignarCausa,
     verificarUltimos4, saltarVerificacion,
-    itemsNoEncontrados, itemsNoListados, listoParaCerrar
+    itemsNoEncontrados, itemsNoListados, listoParaCerrar,
+    esCero, itemsCero, cerosPendientes, soloQuedanCeros
   };
 })();
