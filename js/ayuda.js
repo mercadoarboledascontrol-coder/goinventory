@@ -48,7 +48,7 @@ const AYUDA = (() => {
         ['🩹', '¿Piezas rotas? <b>＋ Hay piezas dañadas</b> (van incluidas en el total).'],
         ['🏷️', 'Auditoría: revisa la <b>ficha</b> (marca, tipo, variante, tamaño). Si algo no tiene, elige <b>No aplica</b>; si no está en la lista, <b>Otro / Revisar</b>.'],
         ['⋮', 'Menú: agrega o cambia el <b>multiplicador</b> (caja, paquete…).'],
-        ['📋', 'Auditoría: los de <b>existencia 0</b> van al final, en una lista: <b>Sí está</b>, <b>No hay</b> o <b>Descontinuado</b>.'],
+        ['📋', 'Auditoría: los de <b>existencia 0</b> van al final, en una lista: <b>Sí está</b> o <b>No hay</b>.'],
         ['✅', 'Al final aparece <b>Terminar y enviar</b>.']
       ]) + nota('Sin código: <b>No tiene código</b>. ' +
         'Para después: <b>Saltar</b>. Poca luz: <b>🔦 flash</b>.')
@@ -58,8 +58,7 @@ const AYUDA = (() => {
       html: pasos([
         ['🔍', 'Busca cada producto en la tienda.'],
         ['✓', '¿Está? Toca <b>Sí está</b> y cuéntalo.'],
-        ['🚫', '¿No está? <b>No hay</b>.'],
-        ['🗑', '¿Ya no se vende? <b>Descontinuado</b>.']
+        ['🚫', '¿No está? <b>No hay</b>.']
       ]) + nota('Los jefes ven esta lista aparte en el reporte.')
     },
     pantallaCaja: {

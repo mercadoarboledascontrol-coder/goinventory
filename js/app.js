@@ -501,6 +501,9 @@
       it.ficha = { marca: f.marca, tipo: f.tipo, variante: f.variante, tamano: f.tamano, unidad: f.unidad, incluirTipo: !!f.incluirTipo };
     } else {
       it.ficha = Ficha.prellenar(it.producto, inv.fichas.catalogo);
+      // 2.6: si la clasificación propone un tipo que existe en el catálogo, se usa ese.
+      const prop = inv.fichas.items && inv.fichas.items[it.idFila] && inv.fichas.items[it.idFila].propuesta;
+      if (prop && prop.tipo && (inv.fichas.catalogo.tipos || []).some((t) => t.tipo === prop.tipo)) it.ficha.tipo = prop.tipo;
     }
     return it.ficha;
   }
@@ -1456,8 +1459,7 @@
               '<button class="boton-enlace" data-cero="cambiar" data-id="' + id + '">Cambiar</button></div>'
             : '<div class="botones-cero">' +
               '<button class="si" data-cero="contar" data-id="' + id + '">✓ Sí está</button>' +
-              '<button data-cero="SIN_EXISTENCIA" data-id="' + id + '">No hay</button>' +
-              '<button data-cero="D" data-id="' + id + '">Descontinuado</button></div>');
+              '<button data-cero="SIN_EXISTENCIA" data-id="' + id + '">No hay</button></div>');
       }).join('');
   }
 
