@@ -68,12 +68,12 @@ const Servidor = (() => {
   }
 
   /**
-   * Sube los cambios pendientes del inventario guardado en el teléfono.
+   * Sube los cambios pendientes del inventario en curso. Usa el de memoria: si el teléfono
+   * se quedó sin espacio, lo guardado está atrasado y no se debe perder lo último contado.
    * @return {Promise<{estado:'nada'|'ok'|'error', error?:Error, final?:boolean}>}
    */
-  function sincronizar() {
+  function sincronizar(inv) {
     if (sincronizando) return sincronizando;
-    const inv = Almacen.inventario();
     if (!inv || !Conteo.hayPendientes(inv) || !navigator.onLine) return Promise.resolve({ estado: 'nada' });
 
     sincronizando = (async () => {
@@ -81,12 +81,7 @@ const Servidor = (() => {
       try {
         await llamar('sincronizar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, fichas: enviado.fichas,
           sinCamara: !!inv.sinCamara });
-        // Se vuelve a leer: pudo haber más conteos mientras se subía.
-        const actual = Almacen.inventario();
-        if (actual && actual.idSesion === inv.idSesion) {
-          Conteo.confirmarEnviado(actual, enviado);
-          Almacen.guardarInventario(actual);
-        }
+        Conteo.confirmarEnviado(inv, enviado);
         return { estado: 'ok' };
       } catch (e) {
         return { estado: 'error', error: e, final: ERRORES_FINALES.includes(e.codigo) };

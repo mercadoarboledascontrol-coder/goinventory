@@ -189,7 +189,9 @@ const Ficha = (() => {
     return {
       codigo: it.codigo || '', producto: it.producto,
       marca: f.marca, tipo: f.tipo, variante: f.variante, tamano: f.tamano, unidad: f.unidad,
-      incluirTipo: !!f.incluirTipo, nuevoTipoCategoria: t ? t.categoria : ''
+      incluirTipo: !!f.incluirTipo, nuevoTipoCategoria: t ? t.categoria : '',
+      // 2.7 (catálogo): zonas de esta tienda, Diario y si necesita código interno.
+      ...(Array.isArray(f.zonas) ? { zonas: f.zonas.slice(), diario: f.diario || 'Ninguno', interno: !!f.interno } : {})
     };
   }
 

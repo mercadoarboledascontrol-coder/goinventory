@@ -41,17 +41,15 @@ const AYUDA = (() => {
     pantallaConteo: {
       titulo: 'Cómo contar',
       html: pasos([
-        ['📷', '<b>Escanea</b> el producto.'],
-        ['🔢', 'Escribe <b>cuántos hay</b>.'],
-        ['💾', 'Toca <b>Guardar y siguiente</b>.'],
-        ['⚠️', 'Si <b>no cuadra</b>: cuenta otra vez.<br>Luego escanea el código de la pantalla en <b>BengalPOS</b> y escribe cuánto marca.'],
-        ['🩹', '¿Piezas rotas? <b>＋ Hay piezas dañadas</b> (van incluidas en el total).'],
-        ['🏷️', 'Auditoría: revisa la <b>ficha</b> (marca, tipo, variante, tamaño). Si algo no tiene, elige <b>No aplica</b>; si no está en la lista, <b>Otro / Revisar</b>.'],
-        ['⋮', 'Menú: agrega o cambia el <b>multiplicador</b> (caja, paquete…).'],
-        ['📋', 'Auditoría: los de <b>existencia 0</b> van al final, en una lista: <b>Sí está</b> o <b>No hay</b>.'],
+        ['📷', '<b>Escanea</b> el producto que dice la pantalla.'],
+        ['🔢', 'Escribe <b>cuántos hay</b> y guarda.'],
+        ['⚠️', '¿No cuadra? <b>Cuenta otra vez</b>. Si sigue igual, escanea el código de la pantalla en <b>BengalPOS</b> y escribe cuánto marca.'],
+        ['🔄', '<b>Posible intercambio</b>: junta los dos productos y revisa el código de cada pieza.'],
+        ['🆘', '¿Algo no sale? <b>Tengo un problema</b>: no lo encuentro, no trae código, la cámara no sirve o me equivoqué.'],
+        ['🏷️', 'Auditoría: revisa la <b>ficha</b>. Si algo no tiene, <b>No aplica</b>; si no está en la lista, <b>Otro / Revisar</b>.'],
+        ['🔍', '<b>Buscar</b> un producto. <b>⋮</b>: multiplicadores, voz y colores, salir.'],
         ['✅', 'Al final aparece <b>Terminar y enviar</b>.']
-      ]) + nota('Sin código: <b>No tiene código</b>. ' +
-        'Para después: <b>Saltar</b>. Poca luz: <b>🔦 flash</b>.')
+      ]) + nota('Sin cámara se escriben los últimos 5 números del código.')
     },
     pantallaCeros: {
       titulo: 'Existencia 0',
@@ -64,12 +62,21 @@ const AYUDA = (() => {
     pantallaCaja: {
       titulo: 'Revisar y enviar',
       html: pasos([
-        ['📊', 'Escanea cada código en <b>BengalPOS</b>.'],
-        ['🔢', 'Escribe cuánto marca <b>ahora</b>.'],
+        ['🔢', '<b>Cuenta otra vez</b> y escribe cuántos hay ahora.'],
+        ['📊', 'En ese momento escanea el código en <b>BengalPOS</b> y escribe cuánto marca.'],
         ['📤', 'Toca <b>Enviar reporte</b>.'],
         ['✅', 'Se envió cuando ves <b>Inventario cerrado</b>.']
       ]) + nota('Si marca más que antes, escribe por qué (ej. entró mercancía).<br>' +
         'Auditoría: elige por qué no se encontró cada producto.')
+    },
+    pantallaCajaCatalogo: {
+      titulo: 'Revisar y enviar',
+      html: pasos([
+        ['🔍', 'Revisa que no falte nada.'],
+        ['🚫', 'Elige por qué no se encontró cada producto.'],
+        ['📤', 'Toca <b>Enviar reporte</b>.'],
+        ['✅', 'Se envió cuando ves <b>Inventario cerrado</b>.']
+      ])
     },
     reportar: {
       titulo: 'Reportar',

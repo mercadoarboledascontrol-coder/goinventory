@@ -6,7 +6,7 @@
  * js/config.js). Así los teléfonos descargan los archivos nuevos la
  * próxima vez que abran la app con internet.
  */
-const VERSION = 'goinventory-2.6.1';
+const VERSION = 'goinventory-3.1.3';
 
 const ARCHIVOS = [
   './',
@@ -14,6 +14,10 @@ const ARCHIVOS = [
   'manifest.webmanifest',
   'css/estilos.css',
   'js/config.js',
+  'js/preferencias.js',
+  'js/voz.js',
+  'js/practica.js',
+  'js/librerias.js',
   'js/almacen.js',
   'js/servidor.js',
   'js/reportes.js',
@@ -30,8 +34,9 @@ const ARCHIVOS = [
 ];
 
 // Instalar: descargar y guardar todos los archivos de esta versión.
+// 'reload' los pide a internet; sin eso el navegador puede dar los de la versión anterior.
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ARCHIVOS.map((a) => new Request(a, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 // Activar: borrar las versiones anteriores.

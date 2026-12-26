@@ -10,6 +10,7 @@
  */
 const Escaner = (() => {
   let lector = null;
+  let turno = 0;   // cambia al cerrar: así una cámara que apenas está abriendo no se queda prendida
   let esperandoLectura = false;
   let linterna = null;
   let linternaEncendida = false;
@@ -45,19 +46,23 @@ const Escaner = (() => {
    */
   async function iniciar(idVisor, alLeer, alFallar, alEncender) {
     await detener();
-    if (typeof Html5Qrcode === 'undefined') {
+    const miTurno = turno;
+    try {
+      await cargarLibreria('html5-qrcode.min.js');
+    } catch (e) {
       alFallar('No se pudo cargar el lector de códigos. Escribe el código a mano.');
       return;
     }
+    if (miTurno !== turno) return;
     const F = Html5QrcodeSupportedFormats;
-    lector = new Html5Qrcode(idVisor, {
+    const mio = lector = new Html5Qrcode(idVisor, {
       verbose: false,
       formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
       experimentalFeatures: { useBarCodeDetectorIfSupported: true }
     });
     esperandoLectura = true;
     try {
-      await lector.start(
+      await mio.start(
         { facingMode: 'environment' },
         {
           fps: 12,
@@ -76,9 +81,14 @@ const Escaner = (() => {
         },
         () => { /* Cuadro sin código: normal mientras se apunta. */ }
       );
+      if (miTurno !== turno) {
+        await mio.stop().catch(() => {});
+        return;
+      }
       linterna = buscarLinterna();
       if (alEncender) alEncender(!!linterna);
     } catch (e) {
+      if (miTurno !== turno) return;
       esperandoLectura = false;
       lector = null;
       alFallar(mensajeError(e));
@@ -112,6 +122,7 @@ const Escaner = (() => {
 
   /** Apaga la cámara (siempre se puede llamar, aunque ya esté apagada). */
   async function detener() {
+    turno++;
     esperandoLectura = false;
     const flash = linterna;
     const estabaEncendido = linternaEncendida;

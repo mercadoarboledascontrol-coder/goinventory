@@ -73,14 +73,15 @@ const Reportes = (() => {
    * @return {Promise<string>} data URL o '' si no se pudo.
    */
   async function capturar() {
-    if (typeof html2canvas === 'undefined' || capturando) return '';
+    if (capturando) return '';
     capturando = true;
     try {
+      await cargarLibreria('html2canvas.min.js');
       const escala = Math.min(1, 360 / Math.max(1, window.innerWidth));
       const trabajo = html2canvas(document.body, {
         scale: escala,
         logging: false,
-        backgroundColor: '#f1f5f9',
+        backgroundColor: getComputedStyle(document.body).backgroundColor,
         x: window.scrollX,
         y: window.scrollY,
         width: window.innerWidth,

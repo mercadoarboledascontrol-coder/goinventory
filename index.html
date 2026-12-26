@@ -11,12 +11,15 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
+  <!-- Seguridad: solo corre el código de la propia app -->
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#1e3a8a">
   <title>GoInventory</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="iconos/icono-192.png">
   <link rel="apple-touch-icon" href="iconos/icono-192.png">
+  <script src="js/preferencias.js"></script>
   <link rel="stylesheet" href="css/estilos.css">
 </head>
 <body>
@@ -28,8 +31,11 @@
       <div class="barra-sub" id="barraSub">Inventarios de tienda</div>
     </div>
     <span class="conexion" id="indicadorConexion">En línea</span>
+    <button class="boton-barra solo-conteo" id="botonBuscar" aria-label="Buscar producto">🔍</button>
     <button class="boton-ayuda boton-reportar" id="botonReportar" aria-label="Reportar un problema o sugerencia">!</button>
     <button class="boton-ayuda" id="botonAyuda" aria-label="Ayuda">?</button>
+    <button class="boton-barra solo-conteo" id="botonMenu" aria-label="Más opciones">⋮<span class="punto-aviso oculto" id="puntoMenu"></span></button>
+    <div class="progreso solo-conteo"><div class="progreso-barra" id="barraProgreso"></div></div>
   </header>
 
   <main class="contenedor">
@@ -59,6 +65,11 @@
         <div id="listaInventarios"></div>
       </div>
       <button class="boton boton-aviso" id="botonDanado">🩹 Reportar producto dañado</button>
+      <button class="boton boton-primario oculto" id="botonAprobarNuevos">✅ Productos nuevos por aprobar</button>
+      <div class="dos-columnas">
+        <button class="boton boton-suave" id="botonPracticar">🎓 Practicar</button>
+        <button class="boton boton-suave" id="botonAjustes">🎨 Voz y colores</button>
+      </div>
       <button class="boton-enlace" id="botonCambiarPin">🔑 Cambiar mi PIN</button>
 
       <div class="tarjeta oculto" id="bloqueQuien">
@@ -98,85 +109,91 @@
     </section>
 
     <!-- 4. CONTEO: un producto a la vez -->
+    <!-- Un paso a la vez: app.js (pasoDe) decide qué bloque se ve -->
     <section id="pantallaConteo" class="pantalla oculto">
-      <div id="avisoSinEnviar" class="alerta alerta-aviso oculto">
-        <b>⚠ Ya contaste todo, pero NO se ha enviado.</b> Toca <b>✅ Terminar y enviar</b>.
+      <div id="franjaConexion" class="franja oculto"><b id="textoConexion"></b> <span id="textoPendientesSync"></span></div>
+      <div id="franjaPractica" class="franja franja-info oculto">
+        <div class="fila-entre"><b>🎓 Práctica: nada se guarda</b><button class="boton-chico" id="botonSaltarPractica">Saltar</button></div>
+        <div id="textoPista"></div>
       </div>
-      <div class="tarjeta compacta">
-        <div class="fila-entre">
-          <strong id="textoProgreso">0 de 0 contados</strong>
-          <span id="textoPendientesSync" class="tenue chico"></span>
-        </div>
-        <div class="progreso"><div class="progreso-barra" id="barraProgreso"></div></div>
+      <div id="franjaProblema" class="franja franja-info oculto" role="status">
+        <b>¿Tienes un problema?</b>
         <div class="dos-columnas">
-          <button class="boton boton-suave" id="botonEscanear">📷 Ir a producto</button>
-          <button class="boton boton-suave" id="botonBuscar">🔍 Buscar</button>
+          <button class="boton-chico" id="botonProblemaSi">Sí</button>
+          <button class="boton-chico" id="botonProblemaNo">No, sigo contando</button>
         </div>
-        <button class="boton boton-suave oculto" id="botonAgregarN">＋ Producto no listado [N]</button>
+      </div>
+      <div id="bloqueTerminar">
+        <div id="avisoSinEnviar" class="alerta alerta-aviso oculto">
+          <b>⚠ Ya contaste todo, pero NO se ha enviado.</b> Toca <b>✅ Terminar y enviar</b>.
+        </div>
+        <button class="boton boton-primario oculto" id="botonIrCeros">📋 Revisar los de existencia 0</button>
+        <button class="boton boton-exito oculto" id="botonIrCaja">✅ Terminar y enviar</button>
       </div>
 
-      <div class="tarjeta producto">
-        <div class="fila-entre">
-          <span class="etiqueta" id="etiquetaEstado">PENDIENTE</span>
-          <span class="tenue chico" id="textoPosicion"></span>
-          <button class="boton-menu" id="botonMenu" aria-label="Más opciones">⋮<span class="punto-aviso oculto" id="puntoMenu"></span></button>
-        </div>
+      <div class="producto" id="tarjetaProducto">
+        <div class="producto-zona oculto" id="textoZona"></div>
         <div class="producto-nombre" id="textoProducto">Producto</div>
-        <div class="producto-codigo" id="textoCodigo">Código</div>
-        <div id="textoVerificacion" class="verificacion oculto"></div>
+        <div class="linea-codigo">
+          <span class="producto-codigo" id="textoCodigo">Código</span>
+          <span id="textoVerificacion" class="verificacion oculto"></span>
+          <span class="etiqueta" id="etiquetaEstado">PENDIENTE</span>
+        </div>
         <div id="textoCausa" class="alerta alerta-aviso chico oculto"></div>
 
-        <!-- Paso 1: verificar el código antes de contar -->
-        <div id="bloqueVerificar" class="verificar oculto">
+        <!-- VERIFICAR: escanear antes de contar -->
+        <div id="bloqueVerificar" class="oculto">
           <div id="verifCamara">
-            <p class="paso-grande">① <b>Escanea</b> este producto</p>
-            <button class="boton boton-primario" id="botonVerificar">📷 Escanear producto</button>
-            <button class="boton boton-suave" id="botonSinCodigo">🚫 No tiene código</button>
-            <button class="boton-enlace" id="botonSinCamara">No puedo usar la cámara</button>
+            <button class="boton boton-primario" id="botonVerificar">📷 Escanear</button>
           </div>
           <div id="verifManual" class="oculto">
-            <p class="paso-grande">① Escribe los <b>últimos 4 números</b> del código</p>
-            <div class="dos-columnas">
-              <input id="campoUltimos4" type="text" inputmode="numeric" maxlength="6" placeholder="Ej. 0075" autocomplete="off">
-              <button class="boton boton-primario" id="botonVerificar4">Verificar</button>
+            <div id="filaUltimos">
+              <label for="campoUltimos" id="textoUltimos">Escribe los últimos 5 números del código</label>
+              <input id="campoUltimos" class="numero-grande" type="text" inputmode="numeric" maxlength="18" autocomplete="off">
+              <p class="texto-error oculto" id="errorUltimos"></p>
+              <button class="boton boton-primario" id="botonVerificarUltimos">Verificar</button>
             </div>
-            <p class="texto-error oculto" id="errorUltimos4"></p>
-            <button class="boton boton-suave" id="botonSinCodigo2">🚫 No tiene código</button>
-            <button class="boton boton-suave" id="botonSaltarVerif">Contar sin verificar</button>
           </div>
         </div>
 
-        <!-- Paso 2: contar -->
+        <!-- RECONTAR: no cuadra -->
+        <div id="alertaDiferencia" class="oculto">
+          <div class="alerta alerta-error no-cuadra">
+            <b id="tituloDiferencia">⚠ Falta 1</b>
+            <span>Sistema <b id="textoEsperado">0</b> · Contaste <b id="textoContaste">0</b></span>
+          </div>
+          <div id="avisoIntercambio" class="alerta alerta-aviso chico oculto"></div>
+        </div>
+
+        <!-- CONTAR y RECONTAR: la cantidad -->
         <div id="bloqueContar">
-        <div id="bloqueEmpaque" class="empaque oculto">
-          <div id="camposEmpaque"></div>
-          <div class="fila-empaque">
-            <label for="campoSueltos">Sueltos</label>
-            <input id="campoSueltos" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
-          </div>
-        </div>
-
-        <label for="campoConteo">② ¿Cuántos hay? (piezas o kilos)</label>
-        <input id="campoConteo" class="numero-grande" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
-
-        <button class="boton-enlace izquierda" id="botonMostrarDanados">＋ Hay piezas dañadas</button>
-        <div id="bloqueDanados" class="caja-danados oculto">
-          <div class="dos-columnas">
-            <div>
-              <label for="campoDanados">🩹 Dañadas</label>
-              <input id="campoDanados" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
-            </div>
-            <div>
-              <label for="campoMotivoDanados">¿Qué pasó?</label>
-              <input id="campoMotivoDanados" type="text" maxlength="200" placeholder="Ej. roto">
+          <div id="bloqueEmpaque" class="empaque oculto">
+            <div id="camposEmpaque"></div>
+            <div class="fila-empaque">
+              <label for="campoSueltos">Sueltos</label>
+              <input id="campoSueltos" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
             </div>
           </div>
-          <div class="tenue chico">Ya van incluidas en el total de arriba.</div>
+          <label for="campoConteo" id="textoPregunta">¿Cuántos hay? (piezas o kilos)</label>
+          <input id="campoConteo" class="numero-grande" type="number" inputmode="decimal" step="any" min="0">
+          <div id="bloqueDanados" class="caja-danados oculto">
+            <div class="dos-columnas">
+              <div>
+                <label for="campoDanados">🩹 Dañadas</label>
+                <input id="campoDanados" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
+              </div>
+              <div>
+                <label for="campoMotivoDanados">¿Qué pasó?</label>
+                <input id="campoMotivoDanados" type="text" maxlength="200" placeholder="Ej. roto">
+              </div>
+            </div>
+            <div class="tenue chico">Ya van incluidas en el total de arriba.</div>
+          </div>
         </div>
 
         <!-- 2.6: ficha del producto (solo en auditoría) -->
         <div id="bloqueFicha" class="caja-ficha oculto">
-          <div class="ficha-titulo">③ Ficha del producto</div>
+          <div class="ficha-titulo">Ficha del producto</div>
           <div class="tenue chico">Revisa lo que se llenó solo y corrige lo necesario.</div>
           <div class="ficha-nombre"><span class="tenue chico">Nombre nuevo:</span><b id="textoNombreFicha">—</b></div>
 
@@ -217,47 +234,66 @@
             <input id="campoTamano" type="number" inputmode="decimal" step="any" min="0" placeholder="Ej. 600">
             <select id="campoUnidad"></select>
           </div>
+
+          <!-- 2.7: solo en el catálogo -->
+          <div id="bloqueCatalogoFicha" class="oculto">
+            <label>📍 Este producto está en:</label>
+            <div id="listaZonas" class="chips"></div>
+            <div class="fila-ficha">
+              <input id="campoNuevaZona" type="text" maxlength="40" placeholder="Zona nueva (ej. Pasillo 3)">
+              <button class="boton-mini" id="botonAgregarZona" type="button">＋ Zona</button>
+            </div>
+            <div class="tenue chico">Toca una o varias. Si está en dos lugares, marca los dos.</div>
+
+            <label for="campoDiario">Inventario diario</label>
+            <select id="campoDiario">
+              <option value="Ninguno">Ninguno</option>
+              <option value="Caja">Caja</option>
+              <option value="Cuarto frío">Cuarto frío</option>
+              <option value="Carnes">Carnes</option>
+            </select>
+
+            <label class="casilla" id="filaInterno"><input id="campoInterno" type="checkbox"> Necesita código interno</label>
+            <div class="tenue chico oculto" id="textoInterno"></div>
+          </div>
         </div>
 
-        <div id="alertaDiferencia" class="alerta alerta-error oculto">
-          <div class="dif-titulo">⚠ No cuadra</div>
-          <div class="dif-numeros">
-            <div><span>Sistema</span><b id="textoEsperado">0</b></div>
-            <div><span>Contaste</span><b id="textoContaste">0</b></div>
-            <div><span>Diferencia</span><b id="textoDiferencia">0</b></div>
-          </div>
-          <div class="paso"><span class="paso-num">1</span><span>¿Contaste bien? Si no, corrige arriba y toca <b>Guardar reconteo</b>.</span></div>
-          <div class="paso"><span class="paso-num">2</span><span>Escanea este código en <b>BengalPOS</b>:</span></div>
+        <button class="boton boton-primario" id="botonGuardar">Guardar y siguiente</button>
+        <button class="boton-enlace" id="botonMostrarDanados">＋ Hay piezas dañadas</button>
+
+        <!-- POS: cuánto marca BengalPOS -->
+        <div id="bloquePos" class="oculto">
+          <label>Escanea este código en BengalPOS</label>
           <div class="codigo-pos"><svg id="barrasMomento"></svg><div id="textoBarrasMomento" class="tenue chico"></div></div>
-          <label for="campoSisMomento">¿Cuánto marca BengalPOS ahora?</label>
-          <input id="campoSisMomento" class="numero-medio" type="number" inputmode="decimal" step="any" min="0" placeholder="0">
+          <label for="campoSisMomento">¿Cuánto marca?</label>
+          <input id="campoSisMomento" class="numero-grande" type="number" inputmode="decimal" step="any" min="0">
           <div id="bloqueNotaMomento" class="oculto">
             <label for="campoNotaMomento">Marca más que antes. ¿Por qué?</label>
             <input id="campoNotaMomento" type="text" maxlength="200" placeholder="Ej. entró mercancía">
           </div>
-          <div id="resultadoMomento" class="resultado-caja"></div>
           <p class="texto-error oculto" id="errorSisMomento"></p>
           <button class="boton boton-primario" id="botonSisMomento">Guardar y siguiente</button>
-          <button class="boton boton-suave" id="botonRevisarFinal">⏭ Revisar al final</button>
+        </div>
+        <div class="enlaces-paso">
+          <button class="boton-enlace" id="botonCorregir">← Corregir cantidad</button>
+          <button class="boton-enlace" id="botonRevisarFinal">Revisar al final</button>
         </div>
 
-        <button class="boton boton-primario" id="botonGuardar">Guardar y siguiente</button>
+        <!-- RESUMEN: producto ya contado -->
+        <div id="bloqueResumen" class="oculto">
+          <div class="alerta" id="textoResumen"></div>
+          <button class="boton boton-primario" id="botonSeguir">Seguir contando</button>
+          <button class="boton boton-suave" id="botonCambiar">Cambiar</button>
+          <button class="boton-enlace" id="botonVerFicha">🏷️ Ver ficha</button>
         </div>
-        <button class="boton boton-suave" id="botonSaltar">⏭ Saltar por ahora</button>
         <button class="boton-enlace oculto" id="botonAnularN">Quitar este producto (se agregó por error)</button>
+        <button class="boton boton-problema" id="botonProblema">🆘 Tengo un problema</button>
       </div>
 
-      <div class="dos-columnas">
-        <button class="boton boton-suave boton-nav" id="botonAnterior">← Anterior<span class="nav-nombre" id="nombreAnterior"></span></button>
-        <button class="boton boton-suave boton-nav" id="botonSiguiente">Siguiente →<span class="nav-nombre" id="nombreSiguiente"></span></button>
-      </div>
-      <button class="boton boton-primario oculto" id="botonIrCeros">📋 Revisar los de existencia 0</button>
-      <button class="boton boton-exito oculto" id="botonIrCaja">✅ Terminar y enviar</button>
-      <p class="tenue chico centrado" id="textoFaltanTerminar"></p>
-      <div class="dos-columnas enlaces">
-        <button class="boton-enlace" id="botonSalir">🚪 Salir (pausar)</button>
-        <button class="boton-enlace peligro" id="botonCancelarInv">🗑 Cancelar inventario</button>
-      </div>
+      <nav class="nav-conteo">
+        <button class="boton-nav" id="botonAnterior">← Anterior<span class="nav-nombre" id="nombreAnterior"></span></button>
+        <button class="boton-nav" id="botonSiguiente">Siguiente →<span class="nav-nombre" id="nombreSiguiente"></span></button>
+      </nav>
     </section>
 
     <!-- 5. REVISIÓN EN CAJA Y CIERRE -->
@@ -279,8 +315,9 @@
         <b>⚠ Aún NO se envía.</b> Llena lo que falte y toca <b>📤 Enviar reporte</b> abajo.
       </div>
       <div class="tarjeta">
-        <h2>Revisión en BengalPOS</h2>
-        <p class="tenue chico">Escanea cada código en BengalPOS y escribe cuánto marca <b>ahora</b>.
+        <h2 id="tituloCaja">Revisión final</h2>
+        <p class="chico oculto" id="textoCajaCatalogo">Revisa que no falte nada y toca <b>📤 Enviar reporte</b>.</p>
+        <p class="chico" id="textoCajaConteo"><b>Cuenta otra vez</b> cada producto y, en ese momento, mira cuánto marca <b>BengalPOS</b>.
           (Inventario cargado: <b id="textoHoraCarga">--:--</b>)</p>
         <div id="listaCaja"></div>
       </div>
@@ -312,6 +349,7 @@
     <div class="ventana">
       <h3>Buscar producto</h3>
       <input id="campoBuscar" type="search" placeholder="Nombre o código">
+      <button class="boton boton-suave" id="botonEscanear">📷 Buscar escaneando</button>
       <div class="selector chico">
         <button class="selector-op activo" data-filtro="FALTAN">Faltan</button>
         <button class="selector-op" data-filtro="DIFERENCIA">Con diferencia</button>
@@ -334,6 +372,8 @@
         <input id="campoCodigoManual" type="text" inputmode="numeric" placeholder="Código">
         <button class="boton boton-primario" id="botonCodigoManual">Usar</button>
       </div>
+      <button class="boton boton-suave oculto" id="botonEscanerSinCamara">Escribir los últimos 5 números</button>
+      <button class="boton boton-problema" id="botonProblemaEscaner">🆘 Tengo un problema</button>
       <button class="boton boton-suave" id="botonCerrarEscaner">Cancelar</button>
     </div>
   </div>
@@ -431,8 +471,15 @@
   <div id="ventanaMenu" class="fondo-ventana oculto">
     <div class="ventana">
       <h3>Opciones</h3>
+      <p class="tenue chico" id="textoMenu"></p>
+      <button class="boton boton-suave" id="botonMenuAjustes">🎨 Voz y colores</button>
+      <button class="boton boton-suave" id="botonMenuCamara">📷 Usar cámara</button>
       <button class="boton boton-suave" id="botonMenuMult">📦 Multiplicadores de este producto</button>
       <button class="boton boton-suave oculto" id="botonMenuPendientes">✅ Multiplicadores por aprobar</button>
+      <button class="boton boton-suave oculto" id="botonAgregarN">＋ Producto no listado [N]</button>
+      <button class="boton boton-suave oculto" id="botonAvance">📊 Avance por categoría</button>
+      <button class="boton boton-suave" id="botonSalir">🚪 Salir (pausar)</button>
+      <button class="boton-enlace peligro" id="botonCancelarInv">🗑 Cancelar inventario</button>
       <button class="boton-enlace" data-cerrar="ventanaMenu">Cerrar</button>
     </div>
   </div>
@@ -479,6 +526,32 @@
   </div>
 
   <!-- VENTANA: cambiar PIN -->
+  <!-- 2.7: avance del catálogo por categoría -->
+  <div id="ventanaAvance" class="fondo-ventana oculto">
+    <div class="ventana">
+      <h3>📊 Avance por categoría</h3>
+      <div id="listaAvance"></div>
+      <button class="boton boton-suave" data-cerrar="ventanaAvance">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- 2.7: los jefes aprueban productos nuevos del catálogo -->
+  <div id="ventanaNuevos" class="fondo-ventana oculto">
+    <div class="ventana">
+      <h3>✅ Productos nuevos por aprobar</h3>
+      <div id="formJefe">
+        <label for="campoJefe">Tu nombre (jefe)</label>
+        <select id="campoJefe"></select>
+        <label for="campoPinJefe">Tu PIN</label>
+        <input id="campoPinJefe" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••">
+        <button class="boton boton-primario" id="botonVerNuevos">Ver la lista</button>
+      </div>
+      <p class="texto-error oculto" id="errorNuevos"></p>
+      <div id="listaNuevos"></div>
+      <button class="boton boton-suave" data-cerrar="ventanaNuevos">Cerrar</button>
+    </div>
+  </div>
+
   <div id="ventanaPin" class="fondo-ventana oculto">
     <div class="ventana">
       <h3>🔑 Cambiar mi PIN</h3>
@@ -571,7 +644,7 @@
   <div id="ventanaCamara" class="fondo-ventana oculto">
     <div class="ventana">
       <h3>¿Puedes usar la cámara?</h3>
-      <p class="tenue chico">Sin cámara escribes los últimos 4 números del código.</p>
+      <p class="tenue chico">Sin cámara escribes los últimos 5 números del código. Puedes cambiar después.</p>
       <button class="boton boton-primario" id="botonConCamara">📷 Sí, usar la cámara</button>
       <button class="boton boton-suave" id="botonSinCamaraInicio">No, contar sin cámara</button>
       <button class="boton-enlace" data-cerrar="ventanaCamara">Cancelar</button>
@@ -584,20 +657,91 @@
       <h3 id="tituloAyuda">Ayuda</h3>
       <div id="contenidoAyuda" class="ayuda"></div>
       <p class="tenue chico" id="textoVersion"></p>
+      <button class="boton boton-suave" id="botonAyudaPracticar">🎓 Practicar</button>
       <button class="boton boton-primario" data-cerrar="ventanaAyuda">Entendido</button>
     </div>
   </div>
 
+  <!-- VENTANA: 🆘 Tengo un problema (cada opción resuelve sola) -->
+  <div id="ventanaProblema" class="fondo-ventana oculto">
+    <div class="ventana">
+      <h3>¿Qué pasa?</h3>
+      <button class="boton boton-suave opcion" id="botonSaltar">🔍 No encuentro el producto</button>
+      <button class="boton boton-suave opcion" id="botonSinCodigo">🏷️ No trae código</button>
+      <button class="boton boton-suave opcion" id="botonSaltarVerif">👓 No puedo leer los números</button>
+      <button class="boton boton-suave opcion" id="botonSinCamara">📷 La cámara no sirve</button>
+      <button class="boton boton-suave opcion" id="botonUsarCamara">📷 Volver a usar la cámara</button>
+      <button class="boton boton-suave opcion" id="botonAnteriorMal">↩ Me equivoqué en el anterior<span class="nav-nombre" id="nombreAnteriorMal"></span></button>
+      <button class="boton boton-suave opcion" id="botonProblemaReportar">❗ Reportar un problema</button>
+      <button class="boton-enlace" data-cerrar="ventanaProblema">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- VENTANA: voz, modo y color -->
+  <div id="ventanaAjustes" class="fondo-ventana oculto">
+    <div class="ventana">
+      <h3>Voz y colores</h3>
+      <label>🔊 Leer en voz alta</label>
+      <div class="selector">
+        <button class="selector-op" data-pref="voz" data-valor="">No</button>
+        <button class="selector-op" data-pref="voz" data-valor="si">Sí</button>
+      </div>
+      <p class="texto-error oculto" id="errorVoz"></p>
+      <label>Pantalla</label>
+      <div class="selector">
+        <button class="selector-op" data-pref="modo" data-valor="claro">☀️ Clara</button>
+        <button class="selector-op" data-pref="modo" data-valor="oscuro">🌙 Oscura</button>
+      </div>
+      <label>Color</label>
+      <div class="selector">
+        <button class="selector-op" data-pref="color" data-valor="azul">🔵 Azul</button>
+        <button class="selector-op" data-pref="color" data-valor="morado">🟣 Morado</button>
+      </div>
+      <p class="tenue chico">Se guarda en este teléfono.</p>
+      <button class="boton boton-primario" data-cerrar="ventanaAjustes">Listo</button>
+    </div>
+  </div>
+
+  <!-- VENTANA: primera vez -->
+  <div id="ventanaBienvenida" class="fondo-ventana oculto">
+    <div class="ventana centrado">
+      <div class="icono-grande">👋</div>
+      <h3>Aprende a contar</h3>
+      <p>Practica con 3 productos de mentira. Nada se guarda ni se envía.</p>
+      <label class="casilla"><input id="casillaVoz" type="checkbox"> 🔊 Quiero que la app me lea en voz alta</label>
+      <button class="boton boton-primario" id="botonEmpezarRecorrido">🎓 Empezar</button>
+      <button class="boton boton-suave" id="botonSaltarRecorrido">Saltar</button>
+    </div>
+  </div>
+
+  <!-- VENTANA: pregunta o aviso de la app (en lugar de los del navegador) -->
+  <div id="ventanaPregunta" class="fondo-ventana oculto" role="alertdialog" aria-modal="true" aria-labelledby="tituloPregunta" aria-describedby="textoPregunta2">
+    <div class="ventana">
+      <h3 id="tituloPregunta"></h3>
+      <p id="textoPregunta2" class="texto-pregunta"></p>
+      <input id="campoPregunta" type="text" maxlength="200" aria-labelledby="tituloPregunta">
+      <button class="boton boton-primario" id="botonSi"></button>
+      <button class="boton boton-suave" id="botonNo"></button>
+    </div>
+  </div>
+
+  <!-- PANTALLA DE CARGA: solo si la espera se nota -->
+  <div id="pantallaCarga" class="carga oculto" role="status">
+    <div class="carga-rueda"></div>
+    <b id="textoCarga"></b>
+    <p id="textoTip"></p>
+  </div>
+
   <script src="js/config.js"></script>
-  <script src="lib/html5-qrcode.min.js"></script>
-  <script src="lib/html2canvas.min.js"></script>
-  <script src="lib/jsbarcode.min.js"></script>
+  <script src="js/librerias.js"></script>
   <script src="js/almacen.js"></script>
   <script src="js/servidor.js"></script>
   <script src="js/reportes.js"></script>
   <script src="js/ficha.js"></script>
   <script src="js/conteo.js"></script>
   <script src="js/escaner.js"></script>
+  <script src="js/voz.js"></script>
+  <script src="js/practica.js"></script>
   <script src="js/ayuda.js"></script>
   <script src="js/app.js"></script>
 </body>

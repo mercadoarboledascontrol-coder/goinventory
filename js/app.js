@@ -25,6 +25,7 @@
     elegido: null,          // idSesion elegido en la lista
     modo: 'EMPLEADO',       // EMPLEADO | INVITADO
     filtroBuscar: 'FALTAN',
+    paso: null,             // paso elegido a mano en el conteo (Cambiar, Corregir…); si no, lo decide pasoDe()
     modoEscaner: 'IR',      // IR (ir a un producto) | VERIFICAR (el producto en pantalla) | N (código de un [N])
     codigoPendiente: '',    // último código escaneado que necesita una decisión
     tipoReporte: 'PROBLEMA',
@@ -41,8 +42,12 @@
      ====================================================================== */
 
   function mostrar(id) {
+    Voz.callar();
+    clearTimeout(ui.relojProblema);
+    document.body.classList.toggle('practicando', !!(inv && inv.practica));
     document.querySelectorAll('.pantalla').forEach((p) => p.classList.toggle('oculto', p.id !== id));
     ui.pantalla = id;
+    document.body.classList.toggle('contando', id === 'pantallaConteo');
     ocultarAviso();
     window.scrollTo(0, 0);
   }
@@ -61,14 +66,86 @@
     $('aviso').classList.add('oculto');
   }
 
-  /** Desactiva un botón mientras trabaja; devuelve la función para restaurarlo. */
-  function ocupado(boton, texto) {
+  /** Desactiva un botón mientras trabaja (con pantalla de carga si se pide); devuelve la función para restaurarlo. */
+  function ocupado(boton, texto, conCarga) {
     const original = boton.textContent;
+    const quitarCarga = conCarga ? cargar(texto) : null;
     boton.disabled = true;
     boton.textContent = texto;
     return () => {
+      if (quitarCarga) quitarCarga();
       boton.disabled = false;
       boton.textContent = original;
+    };
+  }
+
+  /* ---------- Preguntas de la app (en lugar de las del navegador) ---------- */
+
+  let contestar = null;
+
+  /**
+   * Pregunta o avisa en una ventana de la app.
+   * @param {{titulo:string, texto?:string, si:string, no?:string, campo?:boolean, peligro?:boolean}} p
+   * @return {Promise<string|boolean|null>} true (o lo escrito, si hay campo); null si dijo que no.
+   */
+  function preguntar(p) {
+    responder(null);
+    $('tituloPregunta').textContent = p.titulo;
+    $('textoPregunta2').textContent = p.texto || '';
+    $('campoPregunta').value = '';
+    $('campoPregunta').classList.toggle('oculto', !p.campo);
+    $('botonSi').textContent = p.si;
+    $('botonSi').className = 'boton ' + (p.peligro ? 'boton-error' : 'boton-primario');
+    $('botonNo').textContent = p.no || '';
+    $('botonNo').classList.toggle('oculto', !p.no);
+    abrirVentana('ventanaPregunta');
+    $(p.campo ? 'campoPregunta' : p.peligro ? 'botonNo' : 'botonSi').focus();
+    return new Promise((listo) => { contestar = listo; });
+  }
+
+  function responder(valor) {
+    $('ventanaPregunta').classList.add('oculto');
+    const listo = contestar;
+    contestar = null;
+    if (listo) listo(valor);
+  }
+
+  /* ---------- Pantalla de carga con consejos ---------- */
+
+  const TIPS = [
+    'La app guarda sola cada producto que cuentas.',
+    'Sin internet también puedes contar. Se sube solo después.',
+    '¿Te equivocaste? Toca 🆘 Tengo un problema.',
+    'Salir no envía el reporte. Al final toca 📤 Enviar reporte.',
+    'Dos productos parecidos se confunden fácil: compara el código.',
+    '¿Poca luz? En la cámara toca 🔦 Encender flash.',
+    'En 🎨 Voz y colores puedes hacer que la app te lea.'
+  ];
+  let carga = null;
+
+  /** Tapa la pantalla solo si la espera pasa de medio segundo. Devuelve la función para quitarla. */
+  function cargar(texto) {
+    if (carga) carga.parar();
+    const esta = {};
+    carga = esta;
+    let i = Math.floor(Math.random() * TIPS.length);
+    const tip = () => { $('textoTip').textContent = '💡 ' + TIPS[i++ % TIPS.length]; };
+    $('textoCarga').textContent = texto;
+    const relojes = [
+      setTimeout(() => {
+        if (document.activeElement) document.activeElement.blur();
+        tip();
+        $('pantallaCarga').classList.remove('oculto');
+      }, 500),
+      setInterval(tip, 5000),
+      setTimeout(() => { $('textoCarga').textContent = 'Está tardando más de lo normal. No cierres la app.'; }, 20000)
+    ];
+    esta.parar = () => relojes.forEach(clearInterval);
+    return () => {
+      esta.parar();
+      if (carga !== esta) return; // ya empezó otra espera
+      carga = null;
+      $('pantallaCarga').classList.add('oculto');
     };
   }
 
@@ -85,6 +162,7 @@
   /** true si ya pasó la hora de vencimiento (24 h después de cargarse, o 48 h en auditoría). */
   const caducado = (i) => Date.now() >= i.vence;
   const esAud = () => inv && Conteo.esAuditoria(inv);
+  const esCat = () => !!inv && Conteo.esCatalogo(inv);
 
   function textoCaducado(i) {
     return Conteo.esAuditoria(i)
@@ -99,7 +177,10 @@
     el.classList.toggle('oculto', !mensaje);
   }
 
-  const abrirVentana = (id) => $(id).classList.remove('oculto');
+  const abrirVentana = (id) => {
+    $(id).classList.remove('oculto');
+    $(id).firstElementChild.scrollTop = 0;
+  };
   const cerrarVentana = (id) => $(id).classList.add('oculto');
 
   const TEXTO_CAUSA = {
@@ -129,6 +210,8 @@
     ind.textContent = !enLinea ? 'Sin conexión' : mant ? 'Mantenimiento' : 'En línea';
     ind.classList.toggle('sin-red', !enLinea);
     ind.classList.toggle('mantenimiento', mant);
+    $('franjaConexion').classList.toggle('oculto', enLinea && !mant);
+    $('textoConexion').textContent = enLinea ? '🛠 Mantenimiento.' : '📴 Sin conexión.';
     if (ui.pantalla === 'pantallaCaja') actualizarBotonCerrar();
     actualizarPendientesSync();
   }
@@ -150,11 +233,12 @@
     if (!inv) return;
     const n = Object.keys(inv.pendientes).length;
     $('textoPendientesSync').textContent = n === 0 ? '✓ Todo subido'
-      : n + ' por subir' + (Servidor.enMantenimiento() ? ' (al terminar el mantenimiento)' : '');
+      : n + ' por subir' + (Servidor.enMantenimiento() ? ' (al terminar el mantenimiento)' : '') + '. Sigue contando.';
   }
 
   /** Guarda el inventario en el teléfono y programa la subida al servidor. */
   function guardar() {
+    if (inv.practica) return;
     try {
       Almacen.guardarInventario(inv);
       Almacen.marcarActividad();
@@ -167,22 +251,38 @@
   }
 
   async function sincronizarAhora() {
-    if (!inv) return;
+    if (!inv || inv.practica) return;
     if (caducado(inv)) {
       inventarioTerminado(textoCaducado(inv));
       return;
     }
-    const r = await Servidor.sincronizar();
-    if (r.estado === 'ok') inv = Almacen.inventario();
-    if (r.estado === 'error' && r.final) inventarioTerminado(r.error.message);
+    const actual = inv;
+    const r = await Servidor.sincronizar(actual);
+    if (inv !== actual) return; // se cerró o se salió mientras se subía
+    if (r.estado === 'ok') {
+      try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio: se avisa al guardar */ }
+    }
+    if (r.estado === 'error' && r.final) return terminarPorError(r.error);
     actualizarPendientesSync();
   }
 
+  /** El servidor dice que el inventario ya no está abierto. */
+  function terminarPorError(e) {
+    // Se mandó el reporte pero se perdió la respuesta (internet inestable): sí llegó.
+    const yaEnviado = inv.cierreEnviado && ['NO_EXISTE', 'CERRADO'].includes(e.codigo);
+    inventarioTerminado(yaEnviado ? '✓ El reporte de ' + inv.tipo + ' ya se había enviado. No tienes que hacer nada más.' : e.message,
+      yaEnviado ? 'exito' : 'error');
+  }
+
   /** El inventario ya no se puede usar en este teléfono (caducó, se cerró, etc.). */
-  function inventarioTerminado(mensaje) {
+  function inventarioTerminado(mensaje, tipo) {
     Almacen.borrarInventario();
+    cerrarEscaner();
+    responder(null);
+    ['ventanaMenu', 'ventanaProblema', 'ventanaBuscar', 'ventanaMult', 'ventanaPendientes', 'ventanaAvance', 'ventanaOtro',
+      'ventanaNoCoincide', 'ventanaNoListado', 'ventanaAgregarN', 'ventanaCancelar'].forEach(cerrarVentana);
     inv = null;
-    iniciarSinInventario(mensaje);
+    iniciarSinInventario(mensaje, tipo);
   }
 
   /* ======================================================================
@@ -190,14 +290,16 @@
      ====================================================================== */
 
   async function conectar(codigo, silencioso) {
-    const restaurar = ocupado($('botonConectar'), 'Conectando…');
+    const restaurar = ocupado($('botonConectar'), 'Conectando…', true);
     try {
       ui.sucursal = await Servidor.llamar('conectar', { codigo });
       Almacen.guardarCodigoSucursal(codigo);
       ui.elegido = null;
+      if (inv) return; // empezó a practicar mientras se conectaba
       mostrarInventarios();
       Reportes.enviarPendientes();
     } catch (e) {
+      if (inv) return;
       if (e.codigo === 'CODIGO_INVALIDO') {
         Almacen.olvidarSucursal();
         mostrarSucursal();
@@ -248,9 +350,10 @@
         (i.idSesion === ui.elegido ? ' elegido' : '') + '" data-id="' + escapar(i.idSesion) + '">' +
         '<strong>' + escapar(i.tipo) + '</strong>' +
         (i.modo === 'AUDITORIA' ? '<span class="etiqueta etiqueta-auditoria">AUDITORÍA</span><br>' : '') +
+        (i.modo === 'CATALOGO' ? '<span class="etiqueta etiqueta-auditoria">📒 CATÁLOGO</span><br>' : '') +
         (i.ciclico === 'OBLIGATORIO' ? '<span class="etiqueta-ciclico">🔄 Cíclico · obligatorio</span><br>' : '') +
         (i.ciclico === 'OPCIONAL' ? '<span class="etiqueta-ciclico">🔄 Cíclico · opcional</span><br>' : '') +
-        '📦 ' + i.totalProductos + ' productos · ⏰ vence ' + escapar(i.vence) + '<br>' +
+        '📦 ' + i.totalProductos + ' productos' + (i.modo === 'CATALOGO' ? '' : ' · ⏰ vence ' + escapar(i.vence)) + '<br>' +
         (i.empleado
           ? '<span class="etiqueta etiqueta-saltado">Lo cuenta: ' + escapar(i.empleado) + '</span>'
           : '<span class="etiqueta etiqueta-ok">Disponible</span>') +
@@ -270,6 +373,9 @@
       ? '<option value="">No hay empleados para esta sucursal</option>'
       : s.empleados.map((n) => '<option>' + escapar(n) + '</option>').join('');
     $('bloqueQuien').classList.toggle('oculto', !ui.elegido);
+    const porAprobar = Number(s.nuevosPorAprobar) || 0;
+    $('botonAprobarNuevos').classList.toggle('oculto', porAprobar === 0);
+    $('botonAprobarNuevos').textContent = '✅ Productos nuevos por aprobar (' + porAprobar + ')';
     mostrar('pantallaInventarios');
   }
 
@@ -311,7 +417,7 @@
     cerrarVentana('ventanaCamara');
     datos.camara = camara;
 
-    const restaurar = ocupado($('botonEntrar'), 'Descargando inventario…');
+    const restaurar = ocupado($('botonEntrar'), 'Descargando inventario…', true);
     try {
       const r = await Servidor.llamar('entrar', datos, 60);
       inv = Conteo.preparar(r.inventario);
@@ -342,6 +448,7 @@
   }
 
   function mostrarBloqueo() {
+    responder(null);
     barraSuperior(inv.tipo, inv.sucursal);
     $('textoBloqueo').textContent = inv.verificador.tipo === 'PIN'
       ? inv.empleado + ', escribe tu PIN para continuar.'
@@ -386,107 +493,305 @@
 
   function mostrarConteo() {
     inv.pantalla = 'conteo';
-    try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio: se avisa al guardar */ }
-    barraSuperior(inv.tipo + ' · ' + inv.sucursal, (esAud() ? 'AUDITORÍA · ' : '') + inv.empleado);
-    $('botonAgregarN').classList.toggle('oculto', !esAud());
+    if (!inv.practica) try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio: se avisa al guardar */ }
+    ui.paso = null;
+    ui.leido = '';
     mostrar('pantallaConteo');
     pintarConteo();
   }
 
-  function pintarConteo() {
-    const it = itemActual();
-    const r = Conteo.resumen(inv);
-    $('avisoSinEnviar').classList.toggle('oculto', !conteoTerminado());
-    // "Terminar y enviar" solo aparece cuando ya no queda ningún producto pendiente.
-    const recorrido = Conteo.todoRecorrido(inv);
-    $('botonIrCaja').classList.toggle('oculto', !recorrido);
-    // Auditoría: ya se contó todo lo que tiene existencia y faltan los de existencia 0.
-    const faltanCeros = !recorrido && Conteo.soloQuedanCeros(inv) ? Conteo.cerosPendientes(inv) : 0;
-    $('botonIrCeros').classList.toggle('oculto', !faltanCeros);
-    if (faltanCeros) $('botonIrCeros').textContent = '📋 Revisar los de existencia 0 (' + faltanCeros + ')';
-    const pendientes = r.faltan - r.conCausa - inv.items.filter((x) => !x.nuevo && x.estado === Conteo.ESTADO.SALTADO &&
-      !Conteo.CAUSAS.includes(x.marca)).length;
-    $('textoFaltanTerminar').textContent = recorrido ? ''
-      : (pendientes === 1 ? 'Falta 1 producto' : 'Faltan ' + pendientes + ' productos') + ' para poder terminar.';
-    $('textoProgreso').textContent = r.contados + ' de ' + r.total + ' contados' +
-      (r.conCausa ? ' · ' + r.conCausa + ' no encontrados' : '') + (r.noListados ? ' · ' + r.noListados + ' [N]' : '');
-    $('barraProgreso').style.width = (r.total ? ((r.contados + r.conCausa) / r.total) * 100 : 0) + '%';
-    $('textoPosicion').textContent = 'Producto ' + (inv.indice + 1) + ' de ' + inv.items.length;
-    actualizarPendientesSync();
+  /** Con diferencia al contar, pero BengalPOS ya la explica (se vendió mientras se contaba). */
+  const cuadraConPos = (it) => it.estado === Conteo.ESTADO.DIFERENCIA && it.sisFinal !== null && Conteo.calcular(it).diferencia === 0;
 
-    const etiquetas = {
+  /** Texto y color del estado de un producto. */
+  function etiquetaDe(it) {
+    if (cuadraConPos(it)) return ['CUADRA CON BENGALPOS ✓', 'etiqueta-ok'];
+    return {
       PENDIENTE: ['PENDIENTE', 'etiqueta-pendiente'],
       OK: ['CUADRA ✓', 'etiqueta-ok'],
       DIFERENCIA: ['DIFERENCIA', 'etiqueta-diferencia'],
       SALTADO: ['SALTADO', 'etiqueta-saltado']
-    };
+    }[it.estado];
+  }
+
+  /**
+   * Qué se le pregunta a la persona ahora. Se deduce del producto (no se guarda), así un inventario
+   * a medias sigue donde iba. ui.paso solo existe mientras la persona corrige algo.
+   */
+  function pasoDe(it) {
+    if (it.marca === Conteo.MARCA.N_ANULADO) return 'RESUMEN';
+    if (!Conteo.verificado(it)) return 'VERIFICAR';
+    if (esCat()) return 'FICHA';
+    if (ui.paso) return ui.paso;
+    if (it.conteoFinal === null) return 'CONTAR';
+    if (fichaActiva() && !it.fichaGuardada) return 'FICHA';
+    if (it.estado === Conteo.ESTADO.DIFERENCIA && it.sisFinal === null) return it.confirmado ? 'POS' : 'RECONTAR';
+    return 'RESUMEN';
+  }
+
+  /** @param {boolean} [conservar]  true: no tocar la cantidad escrita (va o viene de la ficha sin guardar). */
+  function pintarConteo(conservar) {
+    const it = itemActual();
+    const r = Conteo.resumen(inv);
+    const paso = pasoDe(it);
+    const ver = (id, si) => $(id).classList.toggle('oculto', !si);
+
+    // Arriba: avance y, cuando ya no falta nada, el botón para terminar.
+    barraSuperior(inv.tipo, (esCat() ? 'CATÁLOGO · ' : esAud() ? 'AUDITORÍA · ' : '') + r.contados + ' de ' + r.total +
+      (esCat() ? ' revisados' : ' contados') + (r.conCausa ? ' · ' + r.conCausa + ' no encontrados' : '') +
+      (r.noListados ? ' · ' + r.noListados + ' [N]' : ''));
+    $('barraProgreso').style.width = (r.total ? ((r.contados + r.conCausa) / r.total) * 100 : 0) + '%';
+    const recorrido = Conteo.todoRecorrido(inv);
+    // Auditoría: ya se contó todo lo que tiene existencia y faltan los de existencia 0.
+    const faltanCeros = !recorrido && Conteo.soloQuedanCeros(inv) ? Conteo.cerosPendientes(inv) : 0;
+    ver('bloqueTerminar', ui.paso !== 'RECONTAR' && ui.paso !== 'POS');
+    ver('avisoSinEnviar', conteoTerminado());
+    ver('botonIrCaja', recorrido);
+    ver('botonIrCeros', faltanCeros);
+    $('botonIrCeros').textContent = '📋 Revisar los de existencia 0 (' + faltanCeros + ')';
+    ver('puntoMenu', inv.apruebaMult && inv.multPendientes > 0);
+    actualizarPendientesSync();
+
+    // Producto
     const anulado = it.marca === Conteo.MARCA.N_ANULADO;
-    let [textoEtiqueta, claseEtiqueta] = etiquetas[it.estado];
+    let [textoEtiqueta, claseEtiqueta] = etiquetaDe(it);
     if (it.nuevo) [textoEtiqueta, claseEtiqueta] = anulado ? ['QUITADO', 'etiqueta-saltado'] : ['NO LISTADO [N]', 'etiqueta-auditoria'];
     $('etiquetaEstado').textContent = textoEtiqueta + (it.veces > 0 ? ' · recontado ' + it.veces + 'x' : '');
     $('etiquetaEstado').className = 'etiqueta ' + claseEtiqueta;
+    ver('etiquetaEstado', it.nuevo || it.estado === Conteo.ESTADO.SALTADO || (paso === 'RESUMEN' && it.veces > 0));
+    ver('textoZona', it.zonas.length);
+    $('textoZona').textContent = '📍 ' + it.zonas[0] + (it.zonas.length > 1 ? ' · También está en: ' + it.zonas.slice(1).join(', ') : '');
     $('textoProducto').textContent = it.producto;
-    $('textoCodigo').textContent = it.codigo ? 'Código: ' + it.codigo : 'Sin código registrado';
-
-    // Verificación del código
-    const ver = $('textoVerificacion');
+    $('textoCodigo').textContent = it.codigo ? 'Código: ' + Conteo.codigoVisible(it) : 'Sin código registrado';
     const textosVer = {
-      ESCANEADO: ['✓ Código verificado', 'ok'],
-      SIN_CODIGO: 'Sin código de barras',
+      ESCANEADO: ['✓ Verificado', 'ok'],
+      SIN_CODIGO: ['Sin código de barras', 'sin'],
       CORREGIDO: ['Código corregido [C]: ' + it.codigoNuevo, 'corregido'],
-      MANUAL: ['✓ Últimos 4 dígitos verificados', 'manual'],
+      MANUAL: ['✓ Verificado sin cámara', 'manual'],
       SIN_CAMARA: ['Sin verificar (sin cámara)', 'sincamara']
     };
-    const v = it.nuevo ? null : textosVer[it.verificacion];
-    ver.classList.toggle('oculto', !v);
-    if (v) {
-      const [t, c] = Array.isArray(v) ? v : [v, 'sin'];
-      ver.textContent = t;
-      ver.className = 'verificacion ' + c;
-    }
+    const [textoVer, claseVer] = (!it.nuevo && textosVer[it.verificacion]) || ['', 'oculto'];
+    $('textoVerificacion').textContent = textoVer;
+    $('textoVerificacion').className = 'verificacion ' + claseVer;
     const conCausa = Conteo.CAUSAS.includes(it.marca) && (it.estado === Conteo.ESTADO.PENDIENTE || it.estado === Conteo.ESTADO.SALTADO);
-    $('textoCausa').classList.toggle('oculto', !conCausa);
+    ver('textoCausa', conCausa);
     if (conCausa) {
       $('textoCausa').textContent = 'No encontrado: ' + TEXTO_CAUSA[it.marca] + (it.detalleMarca ? ' (' + it.detalleMarca + ')' : '') +
         '. Si sí lo encuentras, escanéalo y cuéntalo.';
     }
-    const listo = Conteo.verificado(it) && !anulado;
-    $('verifCamara').classList.toggle('oculto', !!inv.sinCamara);
-    $('verifManual').classList.toggle('oculto', !inv.sinCamara);
-    if (!listo) {
-      $('campoUltimos4').value = '';
-      errorVentana('errorUltimos4', '');
-    }
-    $('bloqueVerificar').classList.toggle('oculto', listo || anulado);
-    $('bloqueContar').classList.toggle('oculto', !listo);
-    $('botonAnularN').classList.toggle('oculto', !it.nuevo || anulado);
 
-    pintarEmpaques(it);
-    $('puntoMenu').classList.toggle('oculto', !(inv.apruebaMult && inv.multPendientes > 0));
-
-    $('campoConteo').value = it.conteoFinal === null ? '' : it.conteoFinal;
-
-    // Piezas dañadas (dentro del conteo).
-    const conDanados = (it.danados || 0) > 0;
-    $('bloqueDanados').classList.toggle('oculto', !conDanados);
-    $('botonMostrarDanados').classList.toggle('oculto', conDanados);
-    $('campoDanados').value = conDanados ? it.danados : '';
-    $('campoMotivoDanados').value = it.motivoDanados || '';
-
+    // Solo se ve el bloque del paso.
+    const contar = paso === 'CONTAR' || paso === 'RECONTAR';
+    ver('bloqueVerificar', paso === 'VERIFICAR');
+    ver('bloqueContar', contar);
+    ver('alertaDiferencia', paso === 'RECONTAR');
+    ver('bloquePos', paso === 'POS');
+    ver('bloqueResumen', paso === 'RESUMEN');
+    ver('botonGuardar', contar || paso === 'FICHA');
+    ver('botonCorregir', paso === 'POS' || (paso === 'FICHA' && !esCat()));
+    ver('botonRevisarFinal', paso === 'POS');
+    ver('botonAnularN', it.nuevo && !anulado);
+    $('botonGuardar').textContent = paso === 'RECONTAR' || (paso === 'CONTAR' && fichaActiva()) ? 'Continuar'
+      : esCat() && it.estado === Conteo.ESTADO.OK ? '✓ Guardar cambios' : 'Guardar y siguiente';
     // La existencia del sistema solo se muestra después del primer conteo (conteo a ciegas).
-    const conDif = it.estado === Conteo.ESTADO.DIFERENCIA;
-    $('alertaDiferencia').classList.toggle('oculto', !conDif);
-    $('botonGuardar').textContent = conDif ? '↻ Guardar reconteo' : 'Guardar y siguiente';
-    $('botonGuardar').className = 'boton ' + (conDif ? 'boton-suave' : 'boton-primario');
-    $('botonSaltar').classList.toggle('oculto', it.estado !== Conteo.ESTADO.PENDIENTE || it.nuevo);
-    if (conDif) pintarDiferencia(it);
-    $('botonAnterior').disabled = inv.indice === 0;
-    $('botonSiguiente').disabled = inv.indice === inv.items.length - 1;
+    $('textoPregunta').textContent = paso === 'RECONTAR' ? 'Cuenta otra vez. ¿Cuántos hay?' : '¿Cuántos hay? (piezas o kilos)';
+    pintarEmpaques(it);
+    if (!conservar) {
+      const conDanados = (it.danados || 0) > 0;
+      $('campoConteo').value = it.conteoFinal === null ? '' : it.conteoFinal;
+      ver('bloqueDanados', conDanados);
+      $('campoDanados').value = conDanados ? it.danados : '';
+      $('campoMotivoDanados').value = it.motivoDanados || '';
+    }
+    ver('botonMostrarDanados', contar && $('bloqueDanados').classList.contains('oculto'));
+    if (paso === 'VERIFICAR') pintarVerificar(it);
+    if (paso === 'RECONTAR') pintarDiferencia(it);
+    if (paso === 'POS') pintarPos(it);
+    if (paso === 'RESUMEN') pintarResumen(it, anulado);
+    pintarFicha(it, paso === 'FICHA');
+
+    // En la práctica, qué hacer en cada paso
+    ver('franjaPractica', inv.practica);
+    const pista = inv.practica ? PRACTICA.pista(paso, it, inv.sinCamara) : '';
+    $('textoPista').textContent = '👉 ' + pista;
+    leerPaso(it, paso, pista);
+    vigilar();
+
+    // Abajo: anterior y siguiente
     const anterior = inv.items[inv.indice - 1];
     const siguiente = inv.items[inv.indice + 1];
+    $('botonAnterior').disabled = !anterior;
+    $('botonSiguiente').disabled = !siguiente;
     $('nombreAnterior').textContent = anterior ? anterior.producto : '';
     $('nombreSiguiente').textContent = siguiente ? siguiente.producto : '';
-    pintarFicha(it, listo && !anulado);
+  }
+
+  /** Lee el paso en voz alta, una sola vez aunque la pantalla se vuelva a pintar. */
+  function leerPaso(it, paso, pista) {
+    const clave = it.idFila + paso + !!inv.sinCamara;
+    if (ui.leido === clave || ui.pantalla !== 'pantallaConteo') return;
+    const mismo = ui.leido.startsWith(it.idFila);
+    ui.leido = clave;
+    const otro = paso === 'RECONTAR' && Conteo.posibleIntercambio(inv, it);
+    Voz.leer((mismo ? '' : (it.zonas[0] ? it.zonas[0] + '. ' : '') + it.producto + '. ') + (pista || {
+      VERIFICAR: !inv.sinCamara ? 'Escanéalo.' : it.codigo ? $('textoUltimos').textContent : 'No tiene código registrado.',
+      CONTAR: '¿Cuántos hay?',
+      FICHA: 'Revisa la ficha del producto.',
+      RECONTAR: paso === 'RECONTAR' ? faltaSobra(it.conteoFinal - it.existencia) + '. Cuenta otra vez.' +
+        (otro ? ' Posible intercambio con ' + otro.producto : '') : '',
+      POS: 'Escanea este código en Bengal POS y escribe cuánto marca.',
+      RESUMEN: 'Este producto ya está contado.'
+    }[paso]));
+  }
+
+  /* ---------- 🆘 Tengo un problema ---------- */
+
+  const abierta = (id) => !$(id).classList.contains('oculto');
+
+  /** El último producto contado, para "Me equivoqué en el anterior". */
+  function ultimoContado() {
+    let mejor = -1;
+    let hora = 0;
+    inv.items.forEach((it, i) => {
+      const h = new Date(it.hora || 0).getTime();
+      if (i !== inv.indice && (it.estado === Conteo.ESTADO.OK || it.estado === Conteo.ESTADO.DIFERENCIA) &&
+        it.marca !== Conteo.MARCA.N_ANULADO && h >= hora) [mejor, hora] = [i, h];
+    });
+    return mejor;
+  }
+
+  function abrirProblema() {
+    if (!inv) return;
+    const verificar = pasoDe(itemActual()) === 'VERIFICAR';
+    const ultimo = ultimoContado();
+    const ver = (id, si) => $(id).classList.toggle('oculto', !si);
+    $('franjaProblema').classList.add('oculto');
+    ver('botonSaltar', verificar);
+    ver('botonSinCodigo', verificar);
+    ver('botonSaltarVerif', verificar && inv.sinCamara);
+    ver('botonSinCamara', verificar && !inv.sinCamara);
+    ver('botonUsarCamara', verificar && inv.sinCamara);
+    ver('botonAnteriorMal', ultimo >= 0);
+    $('nombreAnteriorMal').textContent = ultimo >= 0 ? inv.items[ultimo].producto : '';
+    abrirVentana('ventanaProblema');
+  }
+
+  function corregirAnterior() {
+    irA(ultimoContado());
+    if (!esCat()) corregirCantidad();
+  }
+
+  /** Si pasa mucho rato sin tocar nada, pregunta una vez por producto si necesita ayuda. */
+  function vigilar() {
+    clearTimeout(ui.relojProblema);
+    if (!inv || inv.practica || ui.pantalla !== 'pantallaConteo') return;
+    const it = itemActual();
+    const paso = pasoDe(it);
+    if (paso === 'RESUMEN' || ui.preguntado === it.idFila) return;
+    // Contar, llenar la ficha o ir a BengalPOS toma más tiempo que escanear.
+    ui.relojProblema = setTimeout(() => {
+      if (!inv || document.hidden) return;
+      const escaneando = abierta('ventanaEscaner') && ui.modoEscaner === 'VERIFICAR';
+      if (!escaneando && document.querySelector('.fondo-ventana:not(.oculto)')) return;
+      ui.preguntado = it.idFila;
+      if (escaneando) $('textoEscaner').textContent = '¿No lo lee? Toca 🆘 Tengo un problema.';
+      else $('franjaProblema').classList.remove('oculto');
+      Voz.leer('¿Tienes un problema?');
+    }, paso === 'VERIFICAR' ? 60000 : 180000);
+  }
+
+  /* ---------- 🎓 Recorrido y práctica ---------- */
+
+  function practicar() {
+    if (inv) return;
+    cerrarVentana('ventanaAyuda');
+    inv = Conteo.preparar(PRACTICA.inventario());
+    mostrarConteo();
+  }
+
+  function terminarPractica(completa) {
+    inv = null;
+    ui.paso = null;
+    if (ui.sucursal) mostrarInventarios(); else iniciarSinInventario();
+    if (completa) {
+      Voz.leer('¡Muy bien! Ya sabes contar.');
+      preguntar({ titulo: '🎉 ¡Muy bien!', texto: 'Ya sabes contar. Puedes repetirlo cuando quieras en 🎓 Practicar.', si: 'Entendido' });
+    }
+  }
+
+  function empezarRecorrido(si) {
+    Preferencias.guardar('recorrido', true);
+    if ($('casillaVoz').checked) Preferencias.guardar('voz', 'si');
+    cerrarVentana('ventanaBienvenida');
+    if (si) practicar();
+  }
+
+  /* ---------- 🎨 Voz y colores ---------- */
+
+  function abrirAjustes() {
+    pintarAjustes();
+    abrirVentana('ventanaAjustes');
+  }
+
+  function pintarAjustes() {
+    const actual = { voz: Preferencias.ver('voz') || '', modo: Preferencias.ver('modo') || 'claro', color: Preferencias.ver('color') || 'azul' };
+    document.querySelectorAll('[data-pref]').forEach((b) => {
+      const activo = actual[b.dataset.pref] === b.dataset.valor;
+      b.classList.toggle('activo', activo);
+      b.setAttribute('aria-pressed', activo);
+    });
+    errorVentana('errorVoz', actual.voz && !Voz.disponible() ? 'Este teléfono no tiene voz en español. Instálala en los ajustes del teléfono.' : '');
+  }
+
+  function cambiarPreferencia(e) {
+    const b = e.target.closest('[data-pref]');
+    if (!b) return;
+    Preferencias.guardar(b.dataset.pref, b.dataset.valor);
+    if (b.dataset.pref === 'voz') {
+      if (b.dataset.valor) Voz.leer('Listo. Te voy a leer cada producto.'); else Voz.callar();
+    }
+    pintarAjustes();
+  }
+
+  function pintarVerificar(it) {
+    const sin = !!inv.sinCamara;
+    $('verifCamara').classList.toggle('oculto', sin);
+    $('verifManual').classList.toggle('oculto', !sin);
+    $('filaUltimos').classList.toggle('oculto', !it.codigo);
+    $('textoUltimos').textContent = String(it.codigo).length > Conteo.DIGITOS
+      ? 'Escribe los últimos ' + Conteo.DIGITOS + ' números del código' : 'Escribe el código completo';
+    $('campoUltimos').value = '';
+    errorVentana('errorUltimos', '');
+  }
+
+  /** Producto ya contado: qué quedó y cómo cambiarlo. */
+  function pintarResumen(it, anulado) {
+    const dif = it.estado === Conteo.ESTADO.DIFERENCIA && Conteo.calcular(it).diferencia !== 0;
+    const contaste = 'Contaste <b>' + num(it.conteoFinal) + '</b>' + (it.danados > 0 ? ' (' + num(it.danados) + ' dañadas)' : '');
+    $('textoResumen').className = 'alerta ' + (anulado ? 'alerta-aviso' : dif ? 'alerta-error' : 'aviso-exito');
+    $('textoResumen').innerHTML = anulado ? 'Este producto se quitó.'
+      : it.nuevo ? contaste
+        : it.estado === Conteo.ESTADO.OK ? '<b>✓ Cuadra</b> · ' + contaste
+          : '<b>' + (dif ? 'Revisado' : '✓ Cuadra con BengalPOS') + '</b><br>' + contaste + ' · BengalPOS marca <b>' + num(it.sisFinal) + '</b><br>' + textoResultado(it);
+    $('botonSeguir').classList.toggle('oculto', Conteo.siguientePorContar(inv, inv.indice) < 0);
+    $('botonCambiar').classList.toggle('oculto', anulado);
+    $('botonVerFicha').classList.toggle('oculto', anulado || !fichaActiva());
+  }
+
+  /** Cambia de paso en el mismo producto. */
+  function irAPaso(paso, conservar) {
+    ui.paso = paso;
+    ocultarAviso();
+    pintarConteo(conservar);
+    window.scrollTo(0, 0);
+    if (paso === 'CONTAR' || paso === 'RECONTAR') $('campoConteo').select();
+    if (paso === 'POS') $('campoSisMomento').focus();
+  }
+
+  /** "Cambiar" y "Corregir cantidad". Desde la ficha se respeta lo que ya había escrito. */
+  function corregirCantidad() {
+    const it = itemActual();
+    irAPaso(it.estado === Conteo.ESTADO.DIFERENCIA ? 'RECONTAR' : 'CONTAR', pasoDe(it) === 'FICHA');
   }
 
   /* ---------- 2.6: ficha del producto (auditoría) ---------- */
@@ -504,6 +809,14 @@
       // 2.6: si la clasificación propone un tipo que existe en el catálogo, se usa ese.
       const prop = inv.fichas.items && inv.fichas.items[it.idFila] && inv.fichas.items[it.idFila].propuesta;
       if (prop && prop.tipo && (inv.fichas.catalogo.tipos || []).some((t) => t.tipo === prop.tipo)) it.ficha.tipo = prop.tipo;
+    }
+    // 2.7 (catálogo): zonas de esta tienda, Diario y código interno.
+    if (esCat()) {
+      const x = (inv.fichas.items && inv.fichas.items[it.idFila]) || {};
+      it.ficha.zonas = (x.zonas || []).slice();
+      it.ficha.diario = x.diario || 'Ninguno';
+      it.ficha.interno = !!x.interno;
+      it.ficha.internoAsignado = /^\d+$/.test(String(x.interno || '')) ? String(x.interno) : '';
     }
     return it.ficha;
   }
@@ -571,6 +884,144 @@
       $('filaNuevoTipo').classList.add('oculto');
     }
     pintarVistaFicha(f);
+    $('bloqueCatalogoFicha').classList.toggle('oculto', !esCat());
+    if (esCat()) pintarCatalogoFicha(f);
+  }
+
+  /* ---------- 2.7: zonas, Diario y código interno (catálogo) ---------- */
+
+  function zonasCatalogo() {
+    const c = inv.fichas.catalogo;
+    c.zonas = c.zonas || [];
+    return c.zonas;
+  }
+
+  function pintarCatalogoFicha(f) {
+    const zonas = zonasCatalogo();
+    $('listaZonas').innerHTML = zonas.length === 0
+      ? '<span class="tenue chico">Todavía no hay zonas en esta tienda. Escribe la primera abajo.</span>'
+      : zonas.map((z) => '<button type="button" class="chip' + (f.zonas.includes(z) ? ' activo' : '') + '" data-zona="' +
+        escapar(z) + '">' + (f.zonas.includes(z) ? '✓ ' : '') + escapar(z) + '</button>').join('');
+    $('campoDiario').value = f.diario || 'Ninguno';
+    $('filaInterno').classList.toggle('oculto', !!f.internoAsignado);
+    $('campoInterno').checked = !!f.interno;
+    $('textoInterno').classList.toggle('oculto', !f.internoAsignado);
+    $('textoInterno').textContent = f.internoAsignado ? 'Código interno: ' + f.internoAsignado : '';
+  }
+
+  function cambioCatalogoFicha() {
+    const it = itemActual();
+    if (!esCat() || !it.ficha) return;
+    it.ficha.diario = $('campoDiario').value;
+    if (!it.ficha.internoAsignado) it.ficha.interno = $('campoInterno').checked;
+    if (it.fichaGuardada && !Ficha.falta(it.ficha)) Conteo.marcarCambio(inv, it);
+    guardar();
+  }
+
+  function clicZona(e) {
+    const b = e.target.closest('[data-zona]');
+    if (!b) return;
+    const it = itemActual();
+    const z = b.dataset.zona;
+    const lista = it.ficha.zonas;
+    const i = lista.indexOf(z);
+    if (i >= 0) lista.splice(i, 1); else lista.push(z);
+    pintarCatalogoFicha(it.ficha);
+    cambioCatalogoFicha();
+  }
+
+  function agregarZona() {
+    const t = $('campoNuevaZona').value.replace(/\s+/g, ' ').trim();
+    if (!t) return aviso('Escribe el nombre de la zona.');
+    const zonas = zonasCatalogo();
+    const existe = zonas.find((z) => z.toLowerCase() === t.toLowerCase());
+    const zona = existe || Ficha.capitalizar(t);
+    if (!existe) zonas.push(zona);
+    const it = itemActual();
+    if (!it.ficha.zonas.includes(zona)) it.ficha.zonas.push(zona);
+    $('campoNuevaZona').value = '';
+    pintarCatalogoFicha(it.ficha);
+    cambioCatalogoFicha();
+  }
+
+  function abrirAvance() {
+    const a = Conteo.avancePorCategoria(inv);
+    const fila = (nombre, g) => '<div class="fila-avance' + (g.hechos >= g.total ? ' listo' : '') + '"><span>' + escapar(nombre) +
+      '</span><b>' + g.hechos + ' / ' + g.total + '</b></div>';
+    $('listaAvance').innerHTML = a.categorias.map((g) => fila(g.nombre, g)).join('') +
+      (a.ceros.total ? '<div class="tenue chico" style="margin-top:8px">Al final:</div>' + fila('Existencia 0', a.ceros) : '');
+    abrirVentana('ventanaAvance');
+  }
+
+  /* ---------- 2.7: los jefes aprueban productos nuevos ---------- */
+
+  const jefe = { nombre: '', pin: '' };
+
+  function abrirNuevos() {
+    const empleados = (ui.sucursal && ui.sucursal.empleados) || [];
+    $('campoJefe').innerHTML = empleados.map((n) => '<option>' + escapar(n) + '</option>').join('');
+    $('campoPinJefe').value = '';
+    $('formJefe').classList.remove('oculto');
+    $('listaNuevos').innerHTML = '';
+    errorVentana('errorNuevos', '');
+    abrirVentana('ventanaNuevos');
+  }
+
+  async function verNuevos() {
+    jefe.nombre = $('campoJefe').value;
+    jefe.pin = $('campoPinJefe').value.trim();
+    if (!jefe.pin) return errorVentana('errorNuevos', 'Escribe tu PIN.');
+    if (!navigator.onLine) return errorVentana('errorNuevos', 'Necesitas internet.');
+    const restaurar = ocupado($('botonVerNuevos'), 'Cargando…');
+    try {
+      const r = await Servidor.llamar('nuevosPendientes', { codigo: Almacen.codigoSucursal(), empleado: jefe.nombre, pin: jefe.pin }, 60);
+      errorVentana('errorNuevos', '');
+      $('formJefe').classList.add('oculto');
+      pintarNuevos(r.pendientes);
+    } catch (e) {
+      errorVentana('errorNuevos', e.message);
+    } finally {
+      restaurar();
+    }
+  }
+
+  function pintarNuevos(lista) {
+    if (ui.sucursal) ui.sucursal.nuevosPorAprobar = lista.length;
+    $('botonAprobarNuevos').classList.toggle('oculto', lista.length === 0);
+    $('botonAprobarNuevos').textContent = '✅ Productos nuevos por aprobar (' + lista.length + ')';
+    $('listaNuevos').innerHTML = lista.length === 0
+      ? '<div class="alerta aviso-exito">✓ No hay productos nuevos por aprobar.</div>'
+      : lista.map((p) => '<div class="item-cero">' +
+        '<strong>' + escapar(p.nombre || p.producto) + '</strong>' +
+        '<div class="tenue chico">' + escapar(p.sucursal) + ' · código ' + escapar(p.codigo || 'sin código') +
+        (p.categoria ? ' · ' + escapar(p.categoria) : '') + (p.zonas ? ' · 📍 ' + escapar(p.zonas) : '') +
+        (p.diario && p.diario !== 'Ninguno' ? ' · Diario ' + escapar(p.diario) : '') + '</div>' +
+        '<div class="tenue chico">Lo capturó ' + escapar(p.por) + ' · ' + escapar(p.fecha) +
+        (p.nota ? ' · Nota: ' + escapar(p.nota) : '') + '</div>' +
+        '<div class="botones-cero">' +
+        '<button class="si" data-nuevo="Si" data-id="' + escapar(p.id) + '">✓ Aprobar</button>' +
+        '<button data-nuevo="No" data-id="' + escapar(p.id) + '">✗ No</button>' +
+        '<button data-nuevo="Corregir" data-id="' + escapar(p.id) + '">✎ Corregir</button></div></div>').join('');
+  }
+
+  async function clicNuevo(e) {
+    const b = e.target.closest('[data-nuevo]');
+    if (!b) return;
+    let nota = '';
+    if (b.dataset.nuevo === 'Corregir') {
+      nota = (await preguntar({ titulo: '¿Qué hay que corregir?', si: 'Enviar', no: 'Cancelar', campo: true }) || '').trim();
+      if (nota.length < 3) return;
+    }
+    b.disabled = true;
+    try {
+      const r = await Servidor.llamar('resolverNuevo', { codigo: Almacen.codigoSucursal(), empleado: jefe.nombre, pin: jefe.pin,
+        id: b.dataset.id, decision: b.dataset.nuevo, nota: nota }, 60);
+      pintarNuevos(r.pendientes);
+      aviso('Listo.', 'exito', 2);
+    } catch (err) {
+      b.disabled = false;
+      errorVentana('errorNuevos', err.message);
+    }
   }
 
   /** "En el nombre dice «Lala»": mientras no haya marca (o, con permiso, mientras quede para revisar). */
@@ -664,29 +1115,47 @@
     return true;
   }
 
-  /** Tarjeta "No cuadra": números, código de barras para BengalPOS y lo que marca ahora. */
+  /** "falta 1", "faltan 3", "sobran 2". */
+  const faltaSobra = (d) => (d < 0 ? 'falta' : 'sobra') + (Math.abs(d) === 1 ? ' ' : 'n ') + num(Math.abs(d));
+
+  /** RECONTAR: cuánto falta o sobra contra el sistema. */
   function pintarDiferencia(it) {
+    const texto = faltaSobra(it.conteoFinal - it.existencia);
+    $('tituloDiferencia').textContent = '⚠ ' + texto.charAt(0).toUpperCase() + texto.slice(1);
     $('textoEsperado').textContent = num(it.existencia);
     $('textoContaste').textContent = num(it.conteoFinal);
-    $('textoDiferencia').textContent = conSigno(it.conteoFinal - it.existencia);
+    pintarIntercambio($('avisoIntercambio'), it);
+  }
+
+  /** POS: código de barras para BengalPOS y lo que marca ahora. */
+  function pintarPos(it) {
     dibujarBarras($('barrasMomento'), it);
-    $('textoBarrasMomento').textContent = codigoPos(it) || '';
+    $('textoBarrasMomento').textContent = codigoPos(it) || 'Sin código: búscalo por nombre';
     $('campoSisMomento').value = it.sisFinal === null ? '' : it.sisFinal;
     $('campoNotaMomento').value = it.nota || '';
     $('bloqueNotaMomento').classList.toggle('oculto', !(it.sisFinal !== null && it.sisFinal > it.existencia) && !it.nota);
     errorVentana('errorSisMomento', '');
-    $('resultadoMomento').innerHTML = it.sisFinal === null ? '' : textoResultado(it);
+  }
+
+  /** Aviso "Posible intercambio": a este le falta y a otro de nombre parecido le sobra (o al revés). */
+  function pintarIntercambio(caja, it) {
+    const otro = Conteo.posibleIntercambio(inv, it);
+    caja.classList.toggle('oculto', !otro);
+    if (!otro) return;
+    caja.innerHTML = '🔄 <b>Posible intercambio</b> con <b>' + escapar(otro.producto) + '</b> (' + escapar(codigoPos(otro) || 'sin código') + '): ' +
+      faltaSobra(Conteo.calcular(otro).diferencia) + '.<br>Junta los dos y revisa el código de cada pieza.';
   }
 
   /** Código que se escanea en BengalPOS (el corregido si lo hay). */
   const codigoPos = (it) => String(it.codigoNuevo || it.codigo || '').trim();
 
   /** Dibuja el código de barras del producto para escanearlo con el lector de la caja. */
-  function dibujarBarras(svg, it) {
+  async function dibujarBarras(svg, it) {
     const codigo = codigoPos(it);
     svg.innerHTML = '';
     svg.classList.toggle('oculto', !codigo);
-    if (!codigo || typeof JsBarcode === 'undefined') return;
+    if (!codigo) return;
+    try { await cargarLibreria('jsbarcode.min.js'); } catch (e) { return svg.classList.add('oculto'); }
     const opciones = { displayValue: false, height: 70, width: 2, margin: 6 };
     const formatos = /^\d{13}$/.test(codigo) ? ['EAN13', 'CODE128'] : /^\d{8}$/.test(codigo) ? ['EAN8', 'CODE128']
       : /^\d{12}$/.test(codigo) ? ['UPC', 'CODE128'] : ['CODE128'];
@@ -710,45 +1179,19 @@
     return movimiento + '<span style="color:' + color + '">' + texto + '</span>';
   }
 
-  /** "Guardar y siguiente" de la tarjeta No cuadra: guarda lo que marca BengalPOS ahora. */
+  /** POS: guarda lo que marca BengalPOS ahora. */
   function guardarSisMomento() {
     const it = itemActual();
-    const n = cantidadEscrita();
-    if (n === null) return;
-    if (!guardarDanadosActual(n)) return;
     const sis = $('campoSisMomento').value;
     if (sis.trim() === '') return errorVentana('errorSisMomento', 'Escribe cuánto marca BengalPOS.');
-    // Si cambió la cantidad contada sin tocar "Guardar reconteo", se toma la nueva.
-    if (it.conteoFinal === null || Math.abs(n - it.conteoFinal) > 0.0001) {
-      Conteo.confirmarDiferencia(inv, it, n);
-      if (it.estado !== Conteo.ESTADO.DIFERENCIA) {
-        guardar();
-        return avanzar();
-      }
-    } else if (!it.confirmado) {
-      Conteo.confirmarDiferencia(inv, it, n);
-    }
-    it.confirmado = true;
     const r = Conteo.guardarCaja(inv, it, sis, $('campoNotaMomento').value, 'MOMENTO');
     if (!r.ok) {
       $('bloqueNotaMomento').classList.remove('oculto');
       return errorVentana('errorSisMomento', r.mensaje);
     }
     guardar();
-    const c = Conteo.calcular(it);
-    aviso(c.diferencia === 0 ? 'Cuadra con lo vendido ✓' : 'Guardado.', 'exito', 2);
     avanzar();
-  }
-
-  /** "Revisar al final": se acepta la cantidad y se revisa en BengalPOS al terminar. */
-  function revisarAlFinal() {
-    const n = cantidadEscrita();
-    if (n === null) return;
-    if (!guardarDanadosActual(n)) return;
-    if (!Conteo.confirmarDiferencia(inv, itemActual(), n)) return;
-    itemActual().confirmado = true;
-    guardar();
-    avanzar();
+    aviso(Conteo.calcular(it).diferencia === 0 ? 'Cuadra con BengalPOS ✓' : 'Guardado.', 'exito', 2);
   }
 
   /** Guarda las piezas dañadas escritas en la tarjeta. false si hay un error. */
@@ -780,6 +1223,12 @@
   }
 
   function irA(indice) {
+    ui.paso = null;
+    $('franjaProblema').classList.add('oculto');
+    if (indice !== inv.indice && $('tarjetaProducto').animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const x = indice > inv.indice ? 24 : -24;
+      $('tarjetaProducto').animate([{ opacity: 0.2, transform: 'translateX(' + x + 'px)' }, { opacity: 1, transform: 'none' }], { duration: 160, easing: 'ease-out' });
+    }
     inv.indice = indice;
     guardar();
     ocultarAviso();
@@ -788,12 +1237,13 @@
 
   /** Pasa al siguiente producto sin contar o avisa si ya no quedan. */
   function avanzar() {
+    ui.paso = null;
     const i = Conteo.siguientePorContar(inv, inv.indice);
-    // Ya no queda nada por contar (ni saltados): se pasa directo a la revisión final para enviar.
-    if (i < 0) {
+    // Ya no queda nada por contar (o solo el que acaba de saltar): se pasa directo a la revisión final para enviar.
+    if (i < 0 || i === inv.indice) {
       if (Conteo.todoRecorrido(inv)) {
         mostrarCaja();
-        aviso('¡Contaste todo! Ahora revisa y envía.', 'exito', 4);
+        if (inv) aviso(i < 0 ? '¡Contaste todo! Ahora revisa y envía.' : 'Faltó 1 producto por contar. Si lo encuentras, toca ← Volver al conteo.', i < 0 ? 'exito' : 'aviso', i < 0 ? 4 : 0);
       } else if (Conteo.soloQuedanCeros(inv) && Conteo.cerosPendientes(inv) > 0) {
         mostrarCeros();
         aviso('Listo lo que tiene existencia. Ahora revisa los de existencia 0.', 'exito', 5);
@@ -804,11 +1254,13 @@
     }
     irA(i);
     enfocarConteo();
+    // Si ya abrieron la cámara con su permiso, en el siguiente producto se abre sola.
+    if (ui.camaraLista && !inv.sinCamara && !inv.practica && !document.hidden && pasoDe(itemActual()) === 'VERIFICAR') abrirEscaner('VERIFICAR', true);
   }
 
-  /** Pone el cursor en la cantidad solo si el producto ya está verificado. */
+  /** Pone el cursor en la cantidad solo si es lo que toca. */
   function enfocarConteo() {
-    if (inv && Conteo.verificado(itemActual())) $('campoConteo').focus();
+    if (inv && pasoDe(itemActual()) === 'CONTAR') $('campoConteo').focus();
   }
 
   function cantidadEscrita() {
@@ -817,26 +1269,69 @@
     return n;
   }
 
+  /** Catálogo: guarda la ficha (con zona) sin cantidad y pasa al siguiente. */
+  function guardarCatalogoActual() {
+    const it = itemActual();
+    if (!Conteo.verificado(it)) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    if (!fichaLista()) return;
+    if (!it.ficha.zonas || it.ficha.zonas.length === 0) {
+      aviso('📍 Elige en qué zona está (o escribe una zona nueva).');
+      $('bloqueCatalogoFicha').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const yaEstaba = it.estado === Conteo.ESTADO.OK;
+    const res = Conteo.guardarCatalogo(inv, it);
+    if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    guardar();
+    if (it.nuevo || yaEstaba) {
+      aviso('Guardado.', 'exito', 2);
+      pintarConteo();
+    } else {
+      avanzar();
+    }
+  }
+
+  /** Botón principal de CONTAR, FICHA y RECONTAR. */
   function guardarConteo() {
+    if (esCat()) return guardarCatalogoActual();
+    const it = itemActual();
+    const paso = pasoDe(it);
     const n = cantidadEscrita();
     if (n === null) return;
-    if (!Conteo.verificado(itemActual())) return aviso('Primero escanea el producto (o marca que no tiene código).');
-    if (!fichaLista()) return;
+    if (paso === 'FICHA' && !fichaLista()) return;
     if (!guardarDanadosActual(n)) return;
-    const res = Conteo.guardarConteo(inv, itemActual(), n);
-    if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
-    if (!res.coincide) itemActual().confirmado = false;
-    guardar();
-    if (itemActual().nuevo) {
-      aviso('Cantidad guardada.', 'exito', 2);
-      pintarConteo();
-    } else if (res.coincide) {
-      avanzar();
-    } else {
-      if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
-      pintarConteo();
-      $('alertaDiferencia').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // La cantidad se guarda junto con la ficha: así no queda contado un producto sin ficha.
+    if (paso === 'CONTAR' && fichaActiva()) return irAPaso('FICHA', true);
+
+    const igual = it.conteoFinal !== null && Math.abs(n - it.conteoFinal) < 0.0001;
+    if (paso === 'FICHA' && igual) {
+      Conteo.marcarCambio(inv, it, null);
+      guardar();
+      irAPaso(null);
+      return aviso('Guardado.', 'exito', 2);
     }
+    const res = igual ? { coincide: it.estado === Conteo.ESTADO.OK } : Conteo.guardarConteo(inv, it, n);
+    if (res.bloqueado) return aviso('Primero escanea el producto (o marca que no tiene código).');
+    if (it.nuevo) {
+      guardar();
+      irAPaso(null);
+      return aviso('Cantidad guardada.', 'exito', 2);
+    }
+    if (res.coincide) {
+      guardar();
+      return avanzar();
+    }
+    if (!igual) it.confirmado = false;
+    if (paso !== 'RECONTAR') {
+      guardar();
+      if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+      return irAPaso('RECONTAR');
+    }
+    // Contó dos veces y sigue sin cuadrar: toca ver BengalPOS.
+    if (!it.confirmado) Conteo.confirmarDiferencia(inv, it, n);
+    it.confirmado = true;
+    guardar();
+    irAPaso('POS');
   }
 
   function saltar() {
@@ -868,11 +1363,10 @@
       aviso('Ya contaste todo: no puedes salir sin enviar. Toca ✅ Terminar y enviar (o 🗑 Cancelar inventario).', 'aviso', 8);
       return;
     }
-    if (!confirm('⚠ SALIR NO ENVÍA EL REPORTE.\n\n' +
-      'Solo pausa el inventario. Si no lo terminas, en 24 horas llega a los jefes como INCOMPLETO.\n\n' +
-      '¿Salir de todos modos?')) return;
-    if (!inv) return;
-    const restaurar = ocupado($('botonSalir'), 'Saliendo…');
+    const actual = inv;
+    if (!await preguntar({ titulo: '⚠ Salir NO envía el reporte', texto: 'Solo pausa el inventario. Si no lo terminas a tiempo, llega a los jefes como INCOMPLETO.',
+      si: 'Salir y pausar', no: 'Seguir contando', peligro: true }) || inv !== actual) return;
+    const restaurar = ocupado($('botonSalir'), 'Saliendo…', true);
     try {
       if (Conteo.hayPendientes(inv)) {
         if (!navigator.onLine) return aviso('Tienes conteos sin subir. Conéctate a internet antes de salir para no perderlos.');
@@ -894,6 +1388,12 @@
 
   function abrirMenu() {
     if (!inv) return;
+    const r = Conteo.resumen(inv);
+    $('textoMenu').textContent = inv.tipo + ' · ' + inv.sucursal + ' · ' + inv.empleado +
+      (Conteo.todoRecorrido(inv) ? '' : ' · Faltan ' + (r.faltan - r.conCausa));
+    $('botonMenuCamara').textContent = inv.sinCamara ? '📷 Usar cámara' : 'No puedo usar la cámara';
+    $('botonAgregarN').classList.toggle('oculto', !esAud());
+    $('botonAvance').classList.toggle('oculto', !esCat());
     const pend = $('botonMenuPendientes');
     pend.classList.toggle('oculto', !inv.apruebaMult);
     pend.textContent = '✅ Multiplicadores por aprobar' + (inv.multPendientes ? ' (' + inv.multPendientes + ')' : '');
@@ -901,7 +1401,6 @@
   }
 
   function abrirMult() {
-    cerrarVentana('ventanaMenu');
     const it = itemActual();
     if (!(it.codigoNuevo || it.codigo)) return aviso('Este producto no tiene código: no se le puede poner multiplicador.');
     $('productoMult').textContent = it.producto + ' · ' + (it.codigoNuevo || it.codigo);
@@ -1005,7 +1504,8 @@
   }
 
   async function resolverPendiente(id, aprobar, boton) {
-    if (!aprobar && !confirm('¿Rechazar este multiplicador?')) return;
+    if (!aprobar && !await preguntar({ titulo: '¿Rechazar este multiplicador?', si: 'Rechazar', no: 'Volver', peligro: true })) return;
+    if (!inv) return;
     const restaurar = ocupado(boton, aprobar ? 'Aprobando…' : 'Rechazando…');
     try {
       const r = await Servidor.llamar('resolverMult', { token: inv.token, id, aprobar }, 60);
@@ -1074,7 +1574,7 @@
     if (motivo.length < 5) return errorVentana('errorCancelar', 'Escribe por qué lo cancelas.');
     if (!navigator.onLine) return errorVentana('errorCancelar', 'Necesitas internet para cancelar.');
     if (Servidor.enMantenimiento()) return errorVentana('errorCancelar', 'La app está en mantenimiento. Intenta al terminar.');
-    const restaurar = ocupado($('botonConfirmarCancelar'), 'Cancelando…');
+    const restaurar = ocupado($('botonConfirmarCancelar'), 'Cancelando…', true);
     try {
       await Servidor.llamar('cancelar', { token: inv.token, motivo }, 60);
       cerrarVentana('ventanaCancelar');
@@ -1224,13 +1724,12 @@
 
   function pintarBusqueda() {
     const resultados = Conteo.filtrar(inv, $('campoBuscar').value, ui.filtroBuscar);
-    const clases = { PENDIENTE: 'etiqueta-pendiente', OK: 'etiqueta-ok', DIFERENCIA: 'etiqueta-diferencia', SALTADO: 'etiqueta-saltado' };
     $('resultadosBuscar').innerHTML = resultados.length === 0
       ? '<p class="tenue">No hay productos que coincidan.</p>'
       : resultados.slice(0, 60).map(({ it, i }) =>
         '<button class="resultado" data-indice="' + i + '"><b>' + escapar(it.producto) + '</b><br>' +
-        '<span class="tenue chico">' + escapar(it.codigo || 'Sin código') + '</span> ' +
-        '<span class="etiqueta ' + clases[it.estado] + '">' + it.estado + '</span></button>').join('') +
+        '<span class="tenue chico">' + escapar(Conteo.codigoVisible(it) || 'Sin código') + '</span> ' +
+        '<span class="etiqueta ' + etiquetaDe(it)[1] + '">' + etiquetaDe(it)[0] + '</span></button>').join('') +
         (resultados.length > 60 ? '<p class="tenue chico">Escribe más letras para ver el resto…</p>' : '');
   }
 
@@ -1238,11 +1737,13 @@
      Ventana Escáner (ir a un producto, verificar el de la pantalla o leer el código de un [N])
      ====================================================================== */
 
-  function abrirEscaner(modo) {
+  /** @param {boolean} [sola]  la abrió la app; si el teléfono no lo permite, se cierra y queda el botón Escanear. */
+  function abrirEscaner(modo, sola) {
     ui.modoEscaner = modo || 'IR';
+    if (inv && inv.practica) return codigoLeido(itemActual().codigo); // de mentira: no se enciende la cámara
     const titulos = {
       IR: 'Ir a un producto',
-      VERIFICAR: 'Verificar: ' + (inv ? itemActual().producto : ''),
+      VERIFICAR: inv ? itemActual().producto : '',
       N: 'Código del producto no listado',
       DANADO: 'Código del producto dañado'
     };
@@ -1250,6 +1751,8 @@
     $('campoCodigoManual').value = '';
     $('botonFlash').classList.add('oculto');
     $('botonFlash').textContent = '🔦 Encender flash';
+    $('botonEscanerSinCamara').classList.add('oculto');
+    $('botonProblemaEscaner').classList.toggle('oculto', ui.modoEscaner !== 'VERIFICAR');
     const sinCamara = inv && inv.sinCamara && ui.modoEscaner !== 'DANADO';
     $('visorCamara').classList.toggle('oculto', !!sinCamara);
     $('textoEscaner').textContent = sinCamara
@@ -1264,8 +1767,12 @@
       cerrarEscaner();
       codigoLeido(codigo);
     }, (mensaje) => {
+      ui.camaraLista = false;
+      if (sola) return cerrarEscaner();
       $('textoEscaner').textContent = mensaje;
+      $('botonEscanerSinCamara').classList.toggle('oculto', ui.modoEscaner !== 'VERIFICAR');
     }, (hayFlash) => {
+      ui.camaraLista = true;
       $('botonFlash').classList.toggle('oculto', !hayFlash);
     });
   }
@@ -1275,13 +1782,12 @@
     $('botonFlash').textContent = encendido ? '🔦 Apagar flash' : '🔦 Encender flash';
   }
 
-  /** Sin cámara: verificar tecleando los últimos 4 dígitos. */
-  function verificarUltimos4() {
-    const r = Conteo.verificarUltimos4(inv, itemActual(), $('campoUltimos4').value);
-    if (!r.ok) return errorVentana('errorUltimos4', r.mensaje);
+  /** Sin cámara: verificar tecleando los últimos dígitos. */
+  function verificarUltimos() {
+    const r = Conteo.verificarUltimos(inv, itemActual(), $('campoUltimos').value);
+    if (!r.ok) return errorVentana('errorUltimos', r.mensaje);
     guardar();
-    pintarConteo();
-    aviso('Código correcto ✓ Ya puedes contar.', 'exito', 3);
+    irAPaso(null);
     enfocarConteo();
   }
 
@@ -1289,18 +1795,18 @@
   function saltarVerificacion() {
     Conteo.saltarVerificacion(inv, itemActual());
     guardar();
-    pintarConteo();
+    irAPaso(null);
     enfocarConteo();
   }
 
-  /** A medio conteo: la cámara no funciona o no se puede usar. */
-  function dejarDeUsarCamara() {
-    if (!confirm('¿Seguir este inventario sin cámara? Verificarás tecleando los últimos 4 dígitos del código, ' +
-      'y en el reporte quedará que se contó sin cámara.')) return;
-    inv.sinCamara = true;
+  /** Dejar la cámara o volver a usarla, en cualquier momento. Lo ya contado no cambia. */
+  function cambiarCamara(usar) {
+    inv.sinCamara = !usar;
     guardar();
-    pintarConteo();
     sincronizarAhora();
+    if (pasoDe(itemActual()) !== 'VERIFICAR') return aviso(usar ? 'Desde ahora escaneas con la cámara.' : 'Desde ahora escribes los últimos números del código.', 'exito', 4);
+    pintarConteo();
+    if (usar) abrirEscaner('VERIFICAR'); else $('campoUltimos').focus();
   }
 
   function cerrarEscaner() {
@@ -1344,8 +1850,7 @@
     if (res.resultado === 'COINCIDE') {
       Conteo.marcarVerificado(inv, it);
       guardar();
-      pintarConteo();
-      aviso('Código correcto ✓ Ya puedes contar.', 'exito', 3);
+      irAPaso(null);
       enfocarConteo();
     } else if (res.resultado === 'OTRO') {
       Conteo.registrarCodigoDeOtro(inv, it, codigo, res.producto);
@@ -1359,7 +1864,7 @@
       if (esAud()) {
         $('ncEscaneado').textContent = ui.codigoPendiente;
         $('ncProducto').textContent = it.producto;
-        $('ncRegistrado').textContent = it.codigo || 'ningún código';
+        $('ncRegistrado').textContent = Conteo.codigoVisible(it) || 'ningún código';
         abrirVentana('ventanaNoCoincide');
       } else {
         $('nlCodigo').textContent = ui.codigoPendiente;
@@ -1406,6 +1911,8 @@
     $('campoNNombre').value = '';
     $('campoNCodigo').value = codigo || '';
     $('campoNCantidad').value = '';
+    $('campoNCantidad').classList.toggle('oculto', esCat());
+    document.querySelector('label[for="campoNCantidad"]').classList.toggle('oculto', esCat());
     errorVentana('nError', '');
     abrirVentana('ventanaAgregarN');
     $('campoNNombre').focus();
@@ -1418,12 +1925,19 @@
     if (!r.ok) return errorVentana('nError', r.mensaje);
     guardar();
     cerrarVentana('ventanaAgregarN');
+    if (esCat()) {
+      // Catálogo: se va directo a su ficha (necesita aprobación de los jefes).
+      irA(r.indice);
+      aviso('Producto nuevo [N]. Llena su ficha y su zona; los jefes lo aprueban.', 'exito', 5);
+      return;
+    }
     pintarConteo();
     aviso('Producto no listado agregado [N]. Lo encuentras en Buscar → Todos.', 'exito', 4);
   }
 
-  function anularNoListado() {
-    if (!confirm('¿Quitar "' + itemActual().producto + '"? Úsalo solo si lo agregaste por error.')) return;
+  async function anularNoListado() {
+    const actual = inv;
+    if (!await preguntar({ titulo: '¿Quitar este producto?', texto: itemActual().producto + '\n\nÚsalo solo si lo agregaste por error.', si: 'Quitar', no: 'Volver', peligro: true }) || inv !== actual) return;
     Conteo.anularNoListado(inv, itemActual());
     guardar();
     pintarConteo();
@@ -1453,7 +1967,7 @@
         const marcado = Conteo.CAUSAS.includes(it.marca);
         return '<div class="item-cero' + (marcado ? ' listo' : '') + '">' +
           '<strong>' + escapar(it.producto) + '</strong>' +
-          '<div class="tenue chico">Código: ' + escapar(it.codigo || '—') + '</div>' +
+          '<div class="tenue chico">Código: ' + escapar(Conteo.codigoVisible(it) || '—') + '</div>' +
           (marcado
             ? '<div class="marcado"><span>' + escapar(TEXTO_CAUSA[it.marca]) + '</span>' +
               '<button class="boton-enlace" data-cero="cambiar" data-id="' + id + '">Cambiar</button></div>'
@@ -1487,10 +2001,14 @@
      ====================================================================== */
 
   function mostrarCaja() {
+    if (inv.practica) return terminarPractica(true);
     inv.pantalla = 'caja';
     guardar();
     barraSuperior('Revisar y enviar', inv.tipo + ' · ' + inv.sucursal);
     $('textoHoraCarga').textContent = inv.horaCarga;
+    // En el catálogo no se cuentan cantidades.
+    $('textoCajaCatalogo').classList.toggle('oculto', !esCat());
+    $('textoCajaConteo').classList.toggle('oculto', esCat());
     mostrar('pantallaCaja');
     pintarCaja();
     pintarNoEncontrados();
@@ -1563,29 +2081,37 @@
     pintarNoEncontrados();
   }
 
+  /** Primero lo que falta (abierto); lo ya revisado queda en una línea que se abre al tocarla. */
   function pintarCaja() {
-    const items = Conteo.itemsCaja(inv);
+    const lista = Conteo.itemsCaja(inv);
+    const items = lista.filter((it) => it.sisFinal === null).concat(lista.filter((it) => it.sisFinal !== null));
     $('listaCaja').innerHTML = items.length === 0
-      ? '<div class="alerta aviso-exito">✓ Todo cuadró. Ya puedes enviar.</div>'
+      ? '<div class="alerta aviso-exito">✓ ' + (esCat() ? 'Todo revisado' : 'Todo cuadró') + '. Ya puedes enviar.</div>'
       : items.map((it) => {
         const id = escapar(it.idFila);
-        return '<div class="item-caja" id="caja-' + id + '">' +
-          '<strong>' + escapar(it.producto) + '</strong>' +
+        return '<details class="item-caja" id="caja-' + id + '"' + (it.sisFinal === null ? ' open' : '') + '>' +
+          '<summary><strong>' + escapar(it.producto) + '</strong><span id="sum-' + id + '"></span></summary>' +
           '<div class="codigo-pos"><svg data-barras="' + id + '"></svg><div class="tenue chico">' + escapar(codigoPos(it) || 'Sin código') + '</div></div>' +
-          '<div class="tenue chico" style="margin:4px 0 10px">Contaste <b>' + num(it.conteoFinal) + '</b> · Sistema al cargar <b>' +
+          '<div class="tenue chico" style="margin:4px 0 10px">Contaste antes <b>' + num(it.conteoFinal) + '</b> · Sistema al cargar <b>' +
           num(it.existencia) + '</b>' + (it.revision === 'MOMENTO' ? ' · <b>ya revisado ✓</b>' : '') + '</div>' +
-          '<label>¿Cuánto marca BengalPOS ahora?</label>' +
-          '<input type="number" inputmode="decimal" step="any" min="0" data-caja="sis" data-id="' + id + '" value="' +
-          (it.sisFinal === null ? '' : it.sisFinal) + '">' +
-          '<label>Nota (si marca más que antes)</label>' +
-          '<input type="text" maxlength="200" data-caja="nota" data-id="' + id + '" value="' + escapar(it.nota) +
-          '" placeholder="Ej. entró mercancía">' +
-          '<div class="resultado-caja" id="res-' + id + '"></div></div>';
+          '<div class="alerta alerta-aviso oculto" id="cambio-' + id + '"></div>' +
+          '<div class="dos-columnas"><div><label for="ahora-' + id + '">¿Cuántos hay ahora?</label>' +
+          '<input type="number" inputmode="decimal" step="any" min="0" id="ahora-' + id + '" data-caja="ahora" data-id="' + id + '" value="' +
+          (it.sisFinal === null ? '' : it.conteoFinal) + '"></div>' +
+          '<div><label for="sis-' + id + '">¿Cuánto marca BengalPOS?</label>' +
+          '<input type="number" inputmode="decimal" step="any" min="0" id="sis-' + id + '" data-caja="sis" data-id="' + id + '" value="' +
+          (it.sisFinal === null ? '' : it.sisFinal) + '"></div></div>' +
+          '<div id="filanota-' + id + '"' + (it.nota || it.sisFinal > it.existencia ? '' : ' class="oculto"') + '>' +
+          '<label for="nota-' + id + '">Marca más que antes. ¿Por qué?</label>' +
+          '<input type="text" id="nota-' + id + '" maxlength="200" data-caja="nota" data-id="' + id + '" value="' + escapar(it.nota) +
+          '" placeholder="Ej. entró mercancía"></div>' +
+          '<div class="resultado-caja" id="res-' + id + '"></div></details>';
       }).join('');
     items.forEach((it) => {
       const svg = document.querySelector('[data-barras="' + CSS.escape(it.idFila) + '"]');
       if (svg) dibujarBarras(svg, it);
       pintarResultadoCaja(it);
+      pintarIntercambio($('cambio-' + it.idFila), it);
     });
     actualizarBotonCerrar();
   }
@@ -1595,7 +2121,10 @@
     const res = $('res-' + it.idFila);
     if (!caja) return;
     const listo = it.sisFinal !== null && !mensajeError;
+    const dif = listo ? Conteo.calcular(it).diferencia : 0;
     caja.classList.toggle('listo', listo);
+    caja.classList.toggle('con-dif', dif !== 0);
+    $('sum-' + it.idFila).textContent = !listo ? '' : dif === 0 ? ' · ✓ Cuadra' : ' · ' + faltaSobra(dif);
     if (mensajeError) {
       res.innerHTML = '<span style="color:var(--error)">' + escapar(mensajeError) + '</span>';
     } else if (listo) {
@@ -1610,20 +2139,25 @@
     const it = inv.items.find((x) => x.idFila === idFila);
     const sis = document.querySelector('[data-caja="sis"][data-id="' + idFila + '"]').value;
     const nota = document.querySelector('[data-caja="nota"][data-id="' + idFila + '"]').value;
-    if (sis.trim() === '') return;
-    const r = Conteo.guardarCaja(inv, it, sis, nota, it.revision === 'MOMENTO' && it.sisFinal !== null ? 'MOMENTO' : 'FINAL');
+    const ahora = document.querySelector('[data-caja="ahora"][data-id="' + idFila + '"]').value;
+    if (leerNumero(sis) > it.existencia || nota) $('filanota-' + idFila).classList.remove('oculto');
+    if (sis.trim() === '' || ahora.trim() === '') return;
+    const r = Conteo.guardarCaja(inv, it, sis, nota, it.revision === 'MOMENTO' && it.sisFinal !== null ? 'MOMENTO' : 'FINAL', ahora);
     if (r.ok) guardar();
     pintarResultadoCaja(it, r.ok ? null : r.mensaje);
+    // Lo que marca BengalPOS en uno puede quitar o poner el aviso en otro.
+    Conteo.itemsCaja(inv).forEach((x) => pintarIntercambio($('cambio-' + x.idFila), x));
     actualizarBotonCerrar();
   }
 
   function actualizarBotonCerrar() {
     const faltanCaja = Conteo.itemsCaja(inv).filter((it) => it.sisFinal === null).length;
     const faltanCausa = Conteo.itemsNoEncontrados(inv).filter((it) => !Conteo.CAUSAS.includes(it.marca)).length;
+    $('tituloCaja').textContent = faltanCaja ? (faltanCaja === 1 ? 'Falta 1' : 'Faltan ' + faltanCaja) + ' por revisar' : 'Revisión final';
     let requisito = '';
     if (!navigator.onLine) requisito = 'Necesitas internet para cerrar el inventario.';
     else if (Servidor.enMantenimiento()) requisito = 'La app está en mantenimiento. Podrás cerrar cuando termine.';
-    else if (faltanCaja > 0) requisito = 'Falta revisar en BengalPOS ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
+    else if (faltanCaja > 0) requisito = 'Falta revisar ' + faltanCaja + (faltanCaja === 1 ? ' producto.' : ' productos.');
     else if (faltanCausa > 0) requisito = 'Falta indicar por qué no se encontraron ' + faltanCausa + (faltanCausa === 1 ? ' producto.' : ' productos.');
     $('textoRequisitoCierre').textContent = requisito;
     $('botonCerrar').disabled = !navigator.onLine || Servidor.enMantenimiento();
@@ -1632,8 +2166,9 @@
   async function cerrarInventario() {
     if (!Conteo.cajaCompleta(inv)) {
       const pendiente = Conteo.itemsCaja(inv).find((it) => it.sisFinal === null || (it.sisFinal > it.existencia && !it.nota));
+      if (pendiente) $('caja-' + pendiente.idFila).open = true;
       if (pendiente) $('caja-' + pendiente.idFila).scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return aviso('Escribe cuánto marca BengalPOS en cada producto de la lista.');
+      return aviso('En cada producto escribe cuántos hay y cuánto marca BengalPOS.');
     }
     if (!Conteo.listoParaCerrar(inv)) {
       const sinCausa = Conteo.itemsNoEncontrados(inv).find((it) => !Conteo.CAUSAS.includes(it.marca));
@@ -1644,22 +2179,30 @@
 
     const r = Conteo.resumen(inv);
     const sinContar = esAud() ? 0 : r.faltan;
-    const pregunta = (sinContar > 0 ? '⚠ ' + sinContar + ' productos saltados quedarán SIN CONTAR en el reporte.\n\n' : '') +
-      '¿Enviar el reporte a los jefes? Ya no podrás cambiarlo.';
-    if (!confirm(pregunta)) return;
+    const actual = inv;
+    if (!await preguntar({ titulo: '¿Enviar el reporte a los jefes?', texto: (sinContar > 0 ? '⚠ ' + sinContar +
+      (sinContar === 1 ? ' producto saltado quedará' : ' productos saltados quedarán') + ' SIN CONTAR.\n\n' : '') + 'Después ya no podrás cambiarlo.',
+      si: '📤 Enviar', no: 'Volver' }) || inv !== actual) return;
 
-    const restaurar = ocupado($('botonCerrar'), 'Enviando…');
+    const restaurar = ocupado($('botonCerrar'), 'Enviando…', true);
     const enviado = Conteo.paquete(inv);
+    inv.cierreEnviado = true;
+    try { Almacen.guardarInventario(inv); } catch (e) { /* sin espacio: igual se envía */ }
     try {
       const res = await Servidor.llamar('cerrar', { token: inv.token, lineas: enviado.lineas, eventos: enviado.eventos, fichas: enviado.fichas,
         sinCamara: !!inv.sinCamara }, 120);
       Almacen.borrarInventario();
       inv = null;
-      $('textoResultadoCierre').innerHTML = '📄 <b>' + escapar(res.nombrePdf) + '</b><br><br>📧 ' + escapar(res.correo);
+      $('textoResultadoCierre').innerHTML = res.catalogo
+        ? '📒 <b>Catálogo terminado.</b><br>Revisados: ' + res.catalogo.revisados + ' · Nuevos: ' + res.catalogo.nuevos +
+          ' · No encontrados: ' + res.catalogo.noEncontrados + ' · Códigos internos: ' + res.catalogo.internos +
+          '<br>La lista de cambios quedó en la pestaña 17_Cambios.<br><br>📧 ' + escapar(res.correo)
+        : '📄 <b>' + escapar(res.nombrePdf) + '</b><br><br>📧 ' + escapar(res.correo);
       barraSuperior('GoInventory', 'Inventario cerrado');
       mostrar('pantallaListo');
     } catch (e) {
-      if (Servidor.ERRORES_FINALES.includes(e.codigo)) inventarioTerminado(e.message);
+      if (!inv) return; // la subida en segundo plano ya avisó
+      if (Servidor.ERRORES_FINALES.includes(e.codigo)) terminarPorError(e);
       else aviso(e.message);
     } finally {
       restaurar();
@@ -1671,10 +2214,11 @@
      ====================================================================== */
 
   function abrirAyuda() {
-    const a = AYUDA[ui.pantalla] || AYUDA.pantallaSucursal;
+    const a = (esCat() && AYUDA[ui.pantalla + 'Catalogo']) || AYUDA[ui.pantalla] || AYUDA.pantallaSucursal;
     $('tituloAyuda').textContent = a.titulo;
     $('contenidoAyuda').innerHTML = a.html + '<p class="chico tenue" style="margin-top:14px">¿Algo falló? Toca <b>!</b> arriba.</p>';
     $('textoVersion').textContent = 'GoInventory ' + VERSION_APP;
+    $('botonAyudaPracticar').classList.toggle('oculto', !!inv);
     $('ventanaAyuda').classList.remove('oculto');
   }
 
@@ -1735,7 +2279,7 @@
      ====================================================================== */
 
   /** Muestra la sucursal o su lista de inventarios; luego, si se indica, un aviso. */
-  async function iniciarSinInventario(mensaje) {
+  async function iniciarSinInventario(mensaje, tipo) {
     const codigo = Almacen.codigoSucursal();
     // Se sale de la pantalla de conteo DE INMEDIATO: mientras se conecta, sus
     // botones ya no deben poder tocarse (el inventario ya no está).
@@ -1744,7 +2288,7 @@
       $('campoCodigo').value = codigo;
       await conectar(codigo, true);
     }
-    if (mensaje) aviso(mensaje);
+    if (mensaje) aviso(mensaje, tipo);
   }
 
   function enlazarEventos() {
@@ -1786,6 +2330,16 @@
 
     // Conteo
     $('botonGuardar').onclick = guardarConteo;
+    $('listaZonas').onclick = clicZona;
+    $('botonAgregarZona').onclick = agregarZona;
+    $('campoNuevaZona').onkeydown = (e) => { if (e.key === 'Enter') agregarZona(); };
+    $('campoDiario').onchange = cambioCatalogoFicha;
+    $('campoInterno').onchange = cambioCatalogoFicha;
+    $('botonAvance').onclick = abrirAvance;
+    $('botonAprobarNuevos').onclick = abrirNuevos;
+    $('botonVerNuevos').onclick = verNuevos;
+    $('campoPinJefe').onkeydown = (e) => { if (e.key === 'Enter') verNuevos(); };
+    $('listaNuevos').onclick = clicNuevo;
     ['campoMarca', 'campoTipo', 'campoUnidad', 'campoIncluirTipo'].forEach((id) => { $(id).onchange = leerFicha; });
     ['campoVariante', 'campoTamano'].forEach((id) => { $(id).oninput = leerFicha; });
     $('botonVarianteNA').onclick = () => { $('campoVariante').value = Ficha.NO_APLICA; leerFicha(); };
@@ -1795,7 +2349,11 @@
     $('botonAgregarTipo').onclick = agregarTipoNuevo;
     $('campoConteo').onkeydown = (e) => { if (e.key === 'Enter') guardarConteo(); };
     $('botonSisMomento').onclick = guardarSisMomento;
-    $('botonRevisarFinal').onclick = revisarAlFinal;
+    $('botonRevisarFinal').onclick = avanzar; // la diferencia ya quedó confirmada: se revisa al terminar
+    $('botonCorregir').onclick = corregirCantidad;
+    $('botonCambiar').onclick = corregirCantidad;
+    $('botonSeguir').onclick = avanzar;
+    $('botonVerFicha').onclick = () => irAPaso('FICHA');
     $('campoSisMomento').onkeydown = (e) => { if (e.key === 'Enter') guardarSisMomento(); };
     $('campoSisMomento').oninput = () => {
       const v = leerNumero($('campoSisMomento').value);
@@ -1823,6 +2381,28 @@
     $('camposEmpaque').oninput = calcularEmpaque;
     $('campoSueltos').oninput = calcularEmpaque;
     $('botonMenu').onclick = abrirMenu;
+    // Cualquier opción cierra el menú antes de hacer lo suyo (así no sale en la imagen de los reportes).
+    ['ventanaMenu', 'ventanaProblema'].forEach((id) => {
+      $(id).addEventListener('click', (e) => { if (e.target.closest('button')) cerrarVentana(id); }, true);
+    });
+    $('botonMenuAjustes').onclick = abrirAjustes;
+    $('botonAjustes').onclick = abrirAjustes;
+    $('ventanaAjustes').addEventListener('click', cambiarPreferencia);
+    $('botonProblema').onclick = abrirProblema;
+    $('botonProblemaEscaner').onclick = () => { cerrarEscaner(); abrirProblema(); };
+    $('botonProblemaSi').onclick = abrirProblema;
+    $('botonProblemaNo').onclick = () => $('franjaProblema').classList.add('oculto');
+    $('botonProblemaReportar').onclick = abrirReporte;
+    $('botonAnteriorMal').onclick = corregirAnterior;
+    ['pointerdown', 'input'].forEach((t) => document.addEventListener(t, vigilar, { passive: true }));
+    $('botonPracticar').onclick = practicar;
+    $('botonAyudaPracticar').onclick = practicar;
+    $('botonSaltarPractica').onclick = () => terminarPractica(false);
+    $('botonEmpezarRecorrido').onclick = () => empezarRecorrido(true);
+    $('botonSaltarRecorrido').onclick = () => empezarRecorrido(false);
+    $('botonSi').onclick = () => responder($('campoPregunta').classList.contains('oculto') ? true : $('campoPregunta').value);
+    $('botonNo').onclick = () => responder(null);
+    $('campoPregunta').onkeydown = (e) => { if (e.key === 'Enter') $('botonSi').click(); };
     $('botonMenuMult').onclick = abrirMult;
     $('botonMenuPendientes').onclick = abrirPendientes;
     $('botonGuardarMult').onclick = guardarMult;
@@ -1858,7 +2438,7 @@
     };
 
     // Escáner
-    $('botonEscanear').onclick = () => abrirEscaner('IR');
+    $('botonEscanear').onclick = () => { cerrarVentana('ventanaBuscar'); abrirEscaner('IR'); };
     $('botonCerrarEscaner').onclick = cerrarEscaner;
     $('botonCodigoManual').onclick = () => {
       const c = $('campoCodigoManual').value.trim();
@@ -1870,13 +2450,16 @@
 
     // Verificación del código
     $('botonVerificar').onclick = () => abrirEscaner('VERIFICAR');
-    $('botonSinCodigo').onclick = () => {
-      if (confirm('¿Confirmas que "' + itemActual().producto + '" no tiene código de barras?')) marcarSinCodigo();
+    $('botonSinCodigo').onclick = async () => {
+      const actual = inv;
+      if (await preguntar({ titulo: '¿No trae código de barras?', texto: itemActual().producto, si: 'No trae código', no: 'Volver' }) && inv === actual) marcarSinCodigo();
     };
-    $('botonSinCodigo2').onclick = $('botonSinCodigo').onclick;
-    $('botonSinCamara').onclick = dejarDeUsarCamara;
-    $('botonVerificar4').onclick = verificarUltimos4;
-    $('campoUltimos4').onkeydown = (e) => { if (e.key === 'Enter') verificarUltimos4(); };
+    $('botonSinCamara').onclick = () => cambiarCamara(false);
+    $('botonUsarCamara').onclick = () => cambiarCamara(true);
+    $('botonMenuCamara').onclick = () => cambiarCamara(inv.sinCamara);
+    $('botonEscanerSinCamara').onclick = () => { cerrarEscaner(); cambiarCamara(false); };
+    $('botonVerificarUltimos').onclick = verificarUltimos;
+    $('campoUltimos').onkeydown = (e) => { if (e.key === 'Enter') verificarUltimos(); };
     $('botonSaltarVerif').onclick = saltarVerificacion;
     $('botonFlash').onclick = cambiarFlash;
     $('botonNlCancelar').onclick = () => cerrarVentana('ventanaNoListado');
@@ -1916,7 +2499,9 @@
 
     // Al salir de la app se anota la hora; al volver se decide si pedir PIN.
     document.addEventListener('visibilitychange', () => {
-      if (!inv) return;
+      Voz.callar();
+      if (!inv || inv.practica) return;
+      vigilar();
       if (document.visibilityState === 'hidden') {
         Almacen.marcarActividad();
       } else if (necesitaBloqueo() && ui.pantalla !== 'pantallaBloqueo') {
@@ -1940,6 +2525,7 @@
       if (it.marca === undefined) it.marca = '';
       if (it.detalleMarca === undefined) it.detalleMarca = '';
       it.nuevo = !!it.nuevo;
+      it.zonas = it.zonas || [];
     });
   }
 
@@ -1953,7 +2539,10 @@
 
     inv = Almacen.inventario();
     if (inv) prepararGuardado(inv);
-    if (!inv) return iniciarSinInventario();
+    if (!inv) {
+      if (!Preferencias.ver('recorrido')) abrirVentana('ventanaBienvenida');
+      return iniciarSinInventario();
+    }
     if (caducado(inv)) {
       return inventarioTerminado(textoCaducado(inv));
     }
