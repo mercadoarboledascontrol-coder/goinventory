@@ -146,6 +146,16 @@
           <div id="verifCamara">
             <button class="boton boton-primario" id="botonVerificar">📷 Escanear</button>
           </div>
+          <div id="verifEscaner" class="oculto">
+            <label for="campoLector">📟 Escanea el producto con tu escáner</label>
+            <input id="campoLector" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Esperando el escáner…">
+            <details class="ayuda-escaner chico">
+              <summary>¿No lee?</summary>
+              <p>1. Enciende el escáner y conéctalo en el <b>Bluetooth del teléfono</b>.</p>
+              <p>2. Ponlo en modo <b>teclado (HID)</b>: su manual trae un código para eso.</p>
+              <p>3. Toca el cuadro de arriba y escanea.</p>
+            </details>
+          </div>
           <div id="verifManual" class="oculto">
             <div id="filaUltimos">
               <label for="campoUltimos" id="textoUltimos">Escribe los últimos 5 números del código</label>
@@ -474,6 +484,7 @@
       <p class="tenue chico" id="textoMenu"></p>
       <button class="boton boton-suave" id="botonMenuAjustes">🎨 Voz y colores</button>
       <button class="boton boton-suave" id="botonMenuCamara">📷 Usar cámara</button>
+      <button class="boton boton-suave" id="botonMenuEscaner">📟 Usar un escáner</button>
       <button class="boton boton-suave" id="botonMenuMult">📦 Multiplicadores de este producto</button>
       <button class="boton boton-suave oculto" id="botonMenuPendientes">✅ Multiplicadores por aprobar</button>
       <button class="boton boton-suave oculto" id="botonAgregarN">＋ Producto no listado [N]</button>
@@ -640,13 +651,14 @@
     </div>
   </div>
 
-  <!-- VENTANA: antes de empezar, ¿se puede usar la cámara? -->
+  <!-- VENTANA: antes de empezar, ¿cámara, escáner o ninguno? -->
   <div id="ventanaCamara" class="fondo-ventana oculto">
     <div class="ventana">
-      <h3>¿Puedes usar la cámara?</h3>
-      <p class="tenue chico">Sin cámara escribes los últimos 5 números del código. Puedes cambiar después.</p>
-      <button class="boton boton-primario" id="botonConCamara">📷 Sí, usar la cámara</button>
-      <button class="boton boton-suave" id="botonSinCamaraInicio">No, contar sin cámara</button>
+      <h3>¿Cómo vas a escanear?</h3>
+      <p class="tenue chico">Sin ninguno escribes los últimos 5 números del código. Puedes cambiar después.</p>
+      <button class="boton boton-primario" id="botonConCamara">📷 Con la cámara</button>
+      <button class="boton boton-suave" id="botonConEscaner">📟 Con un escáner</button>
+      <button class="boton boton-suave" id="botonSinCamaraInicio">Con ninguno</button>
       <button class="boton-enlace" data-cerrar="ventanaCamara">Cancelar</button>
     </div>
   </div>
@@ -670,7 +682,8 @@
       <button class="boton boton-suave opcion" id="botonSinCodigo">🏷️ No trae código</button>
       <button class="boton boton-suave opcion" id="botonSaltarVerif">👓 No puedo leer los números</button>
       <button class="boton boton-suave opcion" id="botonSinCamara">📷 La cámara no sirve</button>
-      <button class="boton boton-suave opcion" id="botonUsarCamara">📷 Volver a usar la cámara</button>
+      <button class="boton boton-suave opcion" id="botonUsarCamara">📷 Usar la cámara</button>
+      <button class="boton boton-suave opcion" id="botonUsarEscaner">📟 Usar un escáner</button>
       <button class="boton boton-suave opcion" id="botonAnteriorMal">↩ Me equivoqué en el anterior<span class="nav-nombre" id="nombreAnteriorMal"></span></button>
       <button class="boton boton-suave opcion" id="botonProblemaReportar">❗ Reportar un problema</button>
       <button class="boton-enlace" data-cerrar="ventanaProblema">Cerrar</button>
@@ -725,6 +738,14 @@
     </div>
   </div>
 
+  <!-- Teclado de números: con un escáner conectado, muchos teléfonos esconden el suyo -->
+  <div id="teclado" class="teclado oculto" role="group" aria-label="Teclado de números">
+    <button data-tecla="1">1</button><button data-tecla="2">2</button><button data-tecla="3">3</button><button data-tecla="borrar" aria-label="Borrar">⌫</button>
+    <button data-tecla="4">4</button><button data-tecla="5">5</button><button data-tecla="6">6</button><button data-tecla="0">0</button>
+    <button data-tecla="7">7</button><button data-tecla="8">8</button><button data-tecla="9">9</button><button data-tecla=".">.</button>
+    <button data-tecla="ocultar" class="ancha">Ocultar</button><button data-tecla="listo" class="ancha listo">✓ Listo</button>
+  </div>
+
   <!-- PANTALLA DE CARGA: solo si la espera se nota -->
   <div id="pantallaCarga" class="carga oculto" role="status">
     <div class="carga-rueda"></div>
@@ -740,6 +761,7 @@
   <script src="js/ficha.js"></script>
   <script src="js/conteo.js"></script>
   <script src="js/escaner.js"></script>
+  <script src="js/lector.js"></script>
   <script src="js/voz.js"></script>
   <script src="js/practica.js"></script>
   <script src="js/ayuda.js"></script>

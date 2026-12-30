@@ -47,6 +47,7 @@
     document.body.classList.toggle('practicando', !!(inv && inv.practica));
     document.querySelectorAll('.pantalla').forEach((p) => p.classList.toggle('oculto', p.id !== id));
     ui.pantalla = id;
+    Lector.revisar();
     document.body.classList.toggle('contando', id === 'pantallaConteo');
     ocultarAviso();
     window.scrollTo(0, 0);
@@ -191,7 +192,8 @@
 
   function leerNumero(valor) {
     const n = parseFloat(String(valor).replace(',', '.'));
-    return String(valor).trim() === '' || isNaN(n) || n < 0 ? null : n;
+    // Con 8 números o más es un código de barras, no una cantidad.
+    return String(valor).trim() === '' || isNaN(n) || n < 0 || n >= 1e7 ? null : n;
   }
 
   function barraSuperior(titulo, sub) {
@@ -394,10 +396,10 @@
   }
 
   /**
-   * @param {boolean} [camara]  respuesta a "¿Puedes usar la cámara?". Sin ella,
+   * @param {'CAMARA'|'ESCANER'|'SIN'} [lector]  respuesta a "¿Cómo vas a escanear?". Sin ella,
    *   primero se revisan los datos y se hace la pregunta.
    */
-  async function entrar(camara) {
+  async function entrar(lector) {
     const datos = { codigo: Almacen.codigoSucursal(), idSesion: ui.elegido, modo: ui.modo };
     if (ui.modo === 'EMPLEADO') {
       datos.empleado = $('campoEmpleado').value;
@@ -410,18 +412,18 @@
       if (datos.telefono.replace(/\D/g, '').length < 10) return aviso('Escribe tu teléfono completo (10 dígitos).');
     }
 
-    if (camara !== true && camara !== false) {
+    if (!lector) {
       abrirVentana('ventanaCamara');
       return;
     }
     cerrarVentana('ventanaCamara');
-    datos.camara = camara;
+    datos.camara = lector !== 'SIN';
 
     const restaurar = ocupado($('botonEntrar'), 'Descargando inventario…', true);
     try {
       const r = await Servidor.llamar('entrar', datos, 60);
       inv = Conteo.preparar(r.inventario);
-      inv.sinCamara = !camara;
+      ponerLector(lector);
       inv.pantalla = 'conteo';
       guardar();
       $('campoPin').value = '';
@@ -670,7 +672,9 @@
     ver('botonSinCodigo', verificar);
     ver('botonSaltarVerif', verificar && inv.sinCamara);
     ver('botonSinCamara', verificar && !inv.sinCamara);
-    ver('botonUsarCamara', verificar && inv.sinCamara);
+    ver('botonUsarCamara', verificar && (inv.sinCamara || inv.escaner));
+    ver('botonUsarEscaner', verificar && !inv.escaner);
+    $('botonSinCamara').textContent = inv.escaner ? '📟 El escáner no sirve' : '📷 La cámara no sirve';
     ver('botonAnteriorMal', ultimo >= 0);
     $('nombreAnteriorMal').textContent = ultimo >= 0 ? inv.items[ultimo].producto : '';
     abrirVentana('ventanaProblema');
@@ -755,7 +759,9 @@
 
   function pintarVerificar(it) {
     const sin = !!inv.sinCamara;
-    $('verifCamara').classList.toggle('oculto', sin);
+    $('verifCamara').classList.toggle('oculto', sin || !!inv.escaner);
+    $('verifEscaner').classList.toggle('oculto', !inv.escaner);
+    if (inv.escaner) Lector.enfocar();
     $('verifManual').classList.toggle('oculto', !sin);
     $('filaUltimos').classList.toggle('oculto', !it.codigo);
     $('textoUltimos').textContent = String(it.codigo).length > Conteo.DIGITOS
@@ -1255,7 +1261,7 @@
     irA(i);
     enfocarConteo();
     // Si ya abrieron la cámara con su permiso, en el siguiente producto se abre sola.
-    if (ui.camaraLista && !inv.sinCamara && !inv.practica && !document.hidden && pasoDe(itemActual()) === 'VERIFICAR') abrirEscaner('VERIFICAR', true);
+    if (ui.camaraLista && !inv.sinCamara && !inv.escaner && !inv.practica && !document.hidden && pasoDe(itemActual()) === 'VERIFICAR') abrirEscaner('VERIFICAR', true);
   }
 
   /** Pone el cursor en la cantidad solo si es lo que toca. */
@@ -1391,7 +1397,8 @@
     const r = Conteo.resumen(inv);
     $('textoMenu').textContent = inv.tipo + ' · ' + inv.sucursal + ' · ' + inv.empleado +
       (Conteo.todoRecorrido(inv) ? '' : ' · Faltan ' + (r.faltan - r.conCausa));
-    $('botonMenuCamara').textContent = inv.sinCamara ? '📷 Usar cámara' : 'No puedo usar la cámara';
+    $('botonMenuCamara').textContent = inv.sinCamara || inv.escaner ? '📷 Usar cámara' : 'No puedo usar la cámara';
+    $('botonMenuEscaner').classList.toggle('oculto', !!inv.escaner);
     $('botonAgregarN').classList.toggle('oculto', !esAud());
     $('botonAvance').classList.toggle('oculto', !esCat());
     const pend = $('botonMenuPendientes');
@@ -1741,6 +1748,7 @@
   function abrirEscaner(modo, sola) {
     ui.modoEscaner = modo || 'IR';
     if (inv && inv.practica) return codigoLeido(itemActual().codigo); // de mentira: no se enciende la cámara
+    if (inv && inv.escaner && ui.modoEscaner === 'VERIFICAR') return Lector.enfocar();
     const titulos = {
       IR: 'Ir a un producto',
       VERIFICAR: inv ? itemActual().producto : '',
@@ -1753,14 +1761,15 @@
     $('botonFlash').textContent = '🔦 Encender flash';
     $('botonEscanerSinCamara').classList.add('oculto');
     $('botonProblemaEscaner').classList.toggle('oculto', ui.modoEscaner !== 'VERIFICAR');
-    const sinCamara = inv && inv.sinCamara && ui.modoEscaner !== 'DANADO';
+    const conEscaner = inv && inv.escaner;
+    const sinCamara = conEscaner || (inv && inv.sinCamara && ui.modoEscaner !== 'DANADO');
     $('visorCamara').classList.toggle('oculto', !!sinCamara);
-    $('textoEscaner').textContent = sinCamara
+    $('textoEscaner').textContent = conEscaner ? 'Escanéalo con tu escáner.' : sinCamara
       ? 'Este inventario se cuenta sin cámara: escribe el código completo.'
       : 'Apunta la cámara trasera al código de barras.';
     abrirVentana('ventanaEscaner');
     if (sinCamara) {
-      $('campoCodigoManual').focus();
+      if (!conEscaner) $('campoCodigoManual').focus();
       return;
     }
     Escaner.iniciar('visorCamara', (codigo) => {
@@ -1799,14 +1808,55 @@
     enfocarConteo();
   }
 
-  /** Dejar la cámara o volver a usarla, en cualquier momento. Lo ya contado no cambia. */
-  function cambiarCamara(usar) {
-    inv.sinCamara = !usar;
+  function ponerLector(lector) {
+    inv.sinCamara = lector === 'SIN';
+    inv.escaner = lector === 'ESCANER';
+    Preferencias.guardar('lector', lector);
+  }
+
+  /** Cambiar entre cámara, escáner o ninguno, en cualquier momento. Lo ya contado no cambia. */
+  function cambiarLector(lector) {
+    ponerLector(lector);
     guardar();
     sincronizarAhora();
-    if (pasoDe(itemActual()) !== 'VERIFICAR') return aviso(usar ? 'Desde ahora escaneas con la cámara.' : 'Desde ahora escribes los últimos números del código.', 'exito', 4);
+    if (pasoDe(itemActual()) !== 'VERIFICAR') {
+      return aviso({ CAMARA: 'Desde ahora escaneas con la cámara.', ESCANER: 'Desde ahora escaneas con tu escáner.',
+        SIN: 'Desde ahora escribes los últimos números del código.' }[lector], 'exito', 4);
+    }
     pintarConteo();
-    if (usar) abrirEscaner('VERIFICAR'); else $('campoUltimos').focus();
+    if (lector === 'CAMARA') abrirEscaner('VERIFICAR');
+    if (lector === 'SIN') $('campoUltimos').focus();
+  }
+
+  const hayVentana = () => !!document.querySelector('.fondo-ventana:not(.oculto)');
+
+  /** Llegó un código del escáner aparte: se usa según lo que haya en la pantalla. */
+  function codigoDeEscaner(codigo) {
+    if (abierta('ventanaEscaner')) {
+      cerrarEscaner();
+      return codigoLeido(codigo);
+    }
+    if (abierta('ventanaAgregarN')) {
+      $('campoNCodigo').value = codigo;
+      return;
+    }
+    if (abierta('ventanaDanado')) {
+      $('campoCodigoDanado').value = codigo;
+      return buscarNombreDanado();
+    }
+    if (abierta('ventanaBuscar')) {
+      cerrarVentana('ventanaBuscar');
+      return irACodigo(codigo);
+    }
+    ['ventanaOtro', 'ventanaNoCoincide', 'ventanaNoListado'].forEach(cerrarVentana); // escaneó otra vez
+    if (hayVentana()) return;
+    if (ui.pantalla !== 'pantallaConteo') return aviso('Aquí no se escanea. Escribe la cantidad.', 'aviso', 4);
+    const paso = pasoDe(itemActual());
+    if (paso === 'VERIFICAR') return verificarCodigo(codigo);
+    if (paso === 'RESUMEN') return irACodigo(codigo);
+    aviso(Conteo.compararCodigo(inv, itemActual(), codigo).resultado === 'COINCIDE'
+      ? 'Este producto ya está escaneado. Sigue con lo que pide la pantalla.'
+      : 'Primero termina este producto. Después escaneas el siguiente.', 'aviso', 5);
   }
 
   function cerrarEscaner() {
@@ -2321,8 +2371,9 @@
     };
     document.querySelectorAll('#bloqueQuien .selector-op').forEach((b) => { b.onclick = () => cambiarModo(b.dataset.modo); });
     $('botonEntrar').onclick = () => entrar();
-    $('botonConCamara').onclick = () => entrar(true);
-    $('botonSinCamaraInicio').onclick = () => entrar(false);
+    $('botonConCamara').onclick = () => entrar('CAMARA');
+    $('botonConEscaner').onclick = () => entrar('ESCANER');
+    $('botonSinCamaraInicio').onclick = () => entrar('SIN');
 
     // Bloqueo
     $('botonDesbloquear').onclick = desbloquear;
@@ -2454,10 +2505,18 @@
       const actual = inv;
       if (await preguntar({ titulo: '¿No trae código de barras?', texto: itemActual().producto, si: 'No trae código', no: 'Volver' }) && inv === actual) marcarSinCodigo();
     };
-    $('botonSinCamara').onclick = () => cambiarCamara(false);
-    $('botonUsarCamara').onclick = () => cambiarCamara(true);
-    $('botonMenuCamara').onclick = () => cambiarCamara(inv.sinCamara);
-    $('botonEscanerSinCamara').onclick = () => { cerrarEscaner(); cambiarCamara(false); };
+    $('botonSinCamara').onclick = () => cambiarLector('SIN');
+    $('botonUsarCamara').onclick = () => cambiarLector('CAMARA');
+    $('botonUsarEscaner').onclick = () => cambiarLector('ESCANER');
+    $('botonMenuCamara').onclick = () => cambiarLector(inv.sinCamara || inv.escaner ? 'CAMARA' : 'SIN');
+    $('botonMenuEscaner').onclick = () => cambiarLector('ESCANER');
+    $('botonEscanerSinCamara').onclick = () => { cerrarEscaner(); cambiarLector('SIN'); };
+    Lector.iniciar({
+      activo: () => !!inv && !!inv.escaner && ui.pantalla !== 'pantallaBloqueo',
+      esperando: () => !!inv && !!inv.escaner && ui.pantalla === 'pantallaConteo' && !hayVentana() && pasoDe(itemActual()) === 'VERIFICAR',
+      teclado: () => (inv && !inv.practica ? !!inv.escaner : Preferencias.ver('lector') === 'ESCANER'),
+      leido: codigoDeEscaner
+    });
     $('botonVerificarUltimos').onclick = verificarUltimos;
     $('campoUltimos').onkeydown = (e) => { if (e.key === 'Enter') verificarUltimos(); };
     $('botonSaltarVerif').onclick = saltarVerificacion;

@@ -49,7 +49,7 @@ const AYUDA = (() => {
         ['🏷️', 'Auditoría: revisa la <b>ficha</b>. Si algo no tiene, <b>No aplica</b>; si no está en la lista, <b>Otro / Revisar</b>.'],
         ['🔍', '<b>Buscar</b> un producto. <b>⋮</b>: multiplicadores, voz y colores, salir.'],
         ['✅', 'Al final aparece <b>Terminar y enviar</b>.']
-      ]) + nota('Sin cámara se escriben los últimos 5 números del código.')
+      ]) + nota('¿Cámara, escáner o ninguno? Se cambia en <b>⋮</b>. Sin ninguno se escriben los últimos 5 números del código.')
     },
     pantallaCeros: {
       titulo: 'Existencia 0',

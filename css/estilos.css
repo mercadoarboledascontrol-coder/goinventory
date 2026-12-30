@@ -350,3 +350,16 @@ button { color: inherit; font-family: inherit; }
 .carga-rueda { width: 52px; height: 52px; border-radius: 50%; border: 6px solid var(--suave-2); border-top-color: var(--primario); animation: girar 1s linear infinite; }
 @keyframes girar { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .carga-rueda { animation-duration: 4s; } }
+
+/* ---------- 3.3: escáner aparte y teclado de números ---------- */
+.ayuda-escaner { margin-top: 8px; }
+.ayuda-escaner summary { min-height: 32px; cursor: pointer; color: var(--primario-texto); font-weight: 700; }
+.ayuda-escaner p { margin: 4px 0; }
+.teclado { position: fixed; left: 0; right: 0; bottom: 0; z-index: 75; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+  padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--suave-2); border-top: 1px solid var(--borde); }
+.teclado button { min-height: 46px; border: 1px solid var(--borde); border-radius: 10px; background: var(--tarjeta); color: var(--texto); font-size: 22px; font-weight: 700; touch-action: manipulation; }
+.teclado .ancha { grid-column: span 2; font-size: 16px; }
+.teclado .listo { background: var(--solido-exito); color: #fff; }
+.con-teclado { padding-bottom: 230px; }
+.con-teclado .fondo-ventana { bottom: 224px; }
+.con-teclado .nav-conteo { display: none; }
